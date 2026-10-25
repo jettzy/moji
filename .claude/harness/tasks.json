@@ -18,7 +18,7 @@
      "title": "Тайм-ауты для ffmpeg (/clip) и запросов к Ollama",
      "skill": "stage-1-reliability", "verify": "py_compile"},
 
-    {"id": "2.1", "stage": 2, "enabled": true, "status": "todo", "deps": [],
+    {"id": "2.1", "stage": 2, "enabled": true, "status": "done", "deps": [],
      "title": "git init и .gitignore (.venv, data, models)",
      "skill": "stage-2-dev-foundation", "verify": "py_compile"},
     {"id": "2.2", "stage": 2, "enabled": true, "status": "todo", "deps": ["2.1"],

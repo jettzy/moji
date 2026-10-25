@@ -1,0 +1,15 @@
+# Окружение и локальные данные
+.venv/
+data/
+models/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Редакторы и ОС
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

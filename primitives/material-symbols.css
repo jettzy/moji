@@ -1,0 +1,2 @@
+/* Compatibility import for existing consumers. Icons now render inline SVG. */
+@import "./icons.css";

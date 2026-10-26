@@ -272,6 +272,16 @@ export function mountRecord(root) {
     },
   });
 
+  const transcriptEl = h("div.transcript", null, rows);
+  const toTop = h("button.btn.btn--icon.to-top", { type: "button", hidden: true, "aria-label": T.record.toTop, title: T.record.toTop, onclick: () => scrollerOf().scrollTo({ top: 0, behavior: "smooth" }) }, icon("chevron-up", 20));
+  /** Что прокручивается: список реплик в широком окне, вся страница в узком. */
+  const scrollerOf = () => (getComputedStyle(transcriptEl).overflowY === "auto" ? transcriptEl : root);
+  const syncToTop = () => {
+    toTop.hidden = scrollerOf().scrollTop < 300;
+  };
+  transcriptEl.addEventListener("scroll", syncToTop);
+  root.addEventListener("scroll", syncToTop);
+
   const search = createTextSearch({
     items: sentences.map((seg, i) => ({ el: textEls[i], text: seg.text })),
     onJump: (mark) => mark.scrollIntoView({ block: "center", behavior: "smooth" }),
@@ -294,12 +304,14 @@ export function mountRecord(root) {
       header(meta, extra),
       player.el,
       h("div.split", null,
-        h("section.panel", null,
-          h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
-          speakerIds.length
-            ? h("div.speakers", null, speakerIds.map(speakerTag))
-            : null,
-          h("div.transcript", null, rows),
+        h("section.panel.panel--text", null,
+          // Шапка остаётся на виду при прокрутке: в узком окне прокручивается вся страница.
+          h("div.text-head", null,
+            h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
+            speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag)) : null,
+          ),
+          transcriptEl,
+          toTop,
         ),
         askPanel(meta, player),
       ),
@@ -310,6 +322,7 @@ export function mountRecord(root) {
     update() {},
     destroy() {
       document.removeEventListener("keydown", onKeydown);
+      root.removeEventListener("scroll", syncToTop);
       search.destroy();
       player.destroy();
     },

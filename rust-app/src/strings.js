@@ -102,6 +102,8 @@ export const T = deep({
     searchNext: "Следующее совпадение",
     searchCount: (i, n) => `${i} из ${n}`,
     searchNone: "Не найдено",
+    searchClear: "Очистить поиск",
+    toTop: "Наверх",
     speed: "Скорость воспроизведения",
     speedOption: (rate) => `${String(rate).replace(".", ",")}×`,
     renameSpeaker: "Нажмите, чтобы переименовать",

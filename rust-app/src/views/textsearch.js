@@ -37,9 +37,21 @@ export function createTextSearch({ items, onJump }) {
   const prev = h("button.btn.btn--icon.btn--tiny", { type: "button", "aria-label": T.record.searchPrev, title: T.record.searchPrev, onclick: () => step(-1) }, icon("chevron-up", 16));
   const next = h("button.btn.btn--icon.btn--tiny", { type: "button", "aria-label": T.record.searchNext, title: T.record.searchNext, onclick: () => step(1) }, icon("chevron-down", 16));
   const nav = h("span.tsearch__nav", { hidden: true }, prev, next);
+  const clearBtn = h("button.btn.btn--icon.btn--tiny.tsearch__clear", {
+    type: "button",
+    hidden: true,
+    "aria-label": T.record.searchClear,
+    title: T.record.searchClear,
+    onclick: () => {
+      input.value = "";
+      run();
+      input.focus();
+    },
+  }, icon("x", 16));
   const el = h("div.tsearch", null,
     h("span.tsearch__icon", null, icon("magnifying-glass", 18)),
     input,
+    clearBtn,
     count,
     nav,
   );
@@ -96,6 +108,7 @@ export function createTextSearch({ items, onJump }) {
 
   function paintCount(hasQuery) {
     nav.hidden = matches.length < 2;
+    clearBtn.hidden = !input.value;
     count.textContent = !hasQuery ? "" : matches.length ? T.record.searchCount(current + 1, matches.length) : T.record.searchNone;
   }
 

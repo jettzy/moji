@@ -119,12 +119,20 @@ h1, h2, h3, p { margin: 0; }
 
 .section-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--ui-space-12); }
 .section-title--flat { margin: 0; }
-.section-title--search { align-items: center; gap: var(--ui-space-12); flex-wrap: wrap; }
+.section-title--search { align-items: center; gap: var(--ui-space-12); flex-wrap: wrap; margin: 0; }
 .tsearch { position: relative; display: flex; align-items: center; gap: var(--ui-space-6); margin-left: auto; }
 .tsearch .tsearch__input { width: 220px; height: var(--h-md); padding-left: calc(var(--ui-space-32) + var(--ui-space-4)); }
 .tsearch .tsearch__input::-webkit-search-cancel-button { display: none; }
 .tsearch__icon { position: absolute; left: var(--ui-space-10); top: 9px; display: grid; color: var(--primary-50); pointer-events: none; }
-.tsearch__count { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.tsearch__count { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tsearch__count:empty { display: none; }
+.tsearch__clear { position: absolute; right: var(--ui-space-6); top: 4px; }
+.tsearch__clear[hidden] { display: none; }
+.text-head { display: flex; flex-direction: column; gap: var(--ui-space-12); }
+.panel--text { position: relative; }
+.to-top { position: absolute; right: var(--ui-space-16); bottom: var(--ui-space-16); width: 44px; height: 44px; border-radius: 50%; background: var(--popover); color: var(--primary); box-shadow: var(--shadow-pop); z-index: 6; }
+.to-top:hover { background: var(--popover); filter: brightness(.96); }
+.to-top[hidden] { display: none; }
 .tsearch__nav { display: inline-flex; }
 .tsearch__nav[hidden] { display: none; }
 .seg mark { padding: 0 2px; border-radius: 4px; background: var(--accent-yellow-background); color: inherit; box-shadow: 0 0 0 1px var(--accent-yellow); }
@@ -391,6 +399,8 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 
 @media (max-width: 1000px) {
   .split { grid-template-columns: 1fr; }
+  .text-head { position: sticky; top: 0; z-index: 5; padding: var(--ui-space-8) 0; background: var(--background); }
+  .to-top { position: fixed; right: var(--ui-space-24); bottom: var(--ui-space-24); }
   .page--wide { height: auto; }
   .page--wide .split { grid-template-rows: none; }
   .page--wide .transcript { overflow: visible; }

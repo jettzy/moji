@@ -28,6 +28,10 @@ const MIGRATIONS: &[Migration] = &[
     |o| {
         o.entry("speakers").or_insert(serde_json::Value::Null);
     },
+    // 2 -> 3: поле `speaker_names` (имена говорящих, заданные пользователем).
+    |o| {
+        o.entry("speaker_names").or_insert(serde_json::Value::Array(Vec::new()));
+    },
 ];
 
 /// Текущая версия формата `meta.json`: растёт сама при добавлении миграции.
@@ -139,6 +143,10 @@ pub struct Meta {
     /// Сколько говорящих нашла диаризация (схема 2). `None`: диаризация не выполнялась.
     #[serde(default)]
     pub speakers: Option<u32>,
+    /// Имена говорящих (схема 3): `speaker_names[i]` — имя говорящего с номером `i`.
+    /// Пустая строка или отсутствие элемента: «Говорящий N».
+    #[serde(default)]
+    pub speaker_names: Vec<String>,
 }
 
 /// Переменная окружения, переопределяющая каталог данных (для тестов и отладки).
@@ -245,6 +253,7 @@ impl Storage {
             duration_sec: None,
             error: None,
             speakers: None,
+            speaker_names: Vec::new(),
         };
         fs::create_dir_all(self.record_dir(&meta.id)?)?;
         self.write_meta(&meta)?;
@@ -643,7 +652,7 @@ mod tests {
 
     #[test]
     fn schema_one_meta_is_migrated_to_current_with_speakers_field() {
-        assert_eq!(SCHEMA, 2);
+        assert_eq!(SCHEMA, 3);
         let (_d, st) = storage("v1");
         let id = "v1rec";
         let dir = st.record_dir(id).unwrap();
@@ -654,10 +663,11 @@ mod tests {
         )
         .unwrap();
         let meta = st.read_meta(id).unwrap();
-        assert_eq!((meta.schema, meta.speakers, meta.language.as_deref()), (2, None, Some("ru")));
+        assert_eq!((meta.schema, meta.speakers, meta.language.as_deref()), (3, None, Some("ru")));
+        assert!(meta.speaker_names.is_empty());
         let raw: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join(META_FILE)).unwrap()).unwrap();
-        assert_eq!(raw["schema"], 2);
+        assert_eq!(raw["schema"], 3);
         assert!(raw["speakers"].is_null());
     }
 

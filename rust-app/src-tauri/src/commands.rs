@@ -88,6 +88,27 @@ pub fn transcript_txt(service: State<'_, Service>, id: String) -> Result<String,
     service.transcript_txt(&id).map_err(text)
 }
 
+/// Сохраняет имена говорящих записи.
+#[tauri::command]
+pub fn set_speaker_names(
+    service: State<'_, Service>,
+    id: String,
+    names: Vec<String>,
+) -> Result<Meta, String> {
+    service.set_speaker_names(&id, names).map_err(text)
+}
+
+/// Сохраняет расшифровку в `dest` как `txt` или `srt`.
+#[tauri::command]
+pub async fn export_transcript(
+    service: State<'_, Service>,
+    id: String,
+    format: String,
+    dest: String,
+) -> Result<(), String> {
+    blocking(&service, move |s| s.export_transcript(&id, &format, &PathBuf::from(dest))).await
+}
+
 /// Путь к исходному файлу записи для плеера.
 #[tauri::command]
 pub fn audio_path(service: State<'_, Service>, id: String) -> Result<String, String> {

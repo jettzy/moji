@@ -135,6 +135,8 @@ impl Processor for Pipeline {
         meta.duration_sec = Some(samples.len() as f64 / audio::SAMPLE_RATE as f64);
         meta.language = transcript.language.clone().or(meta.language);
         meta.speakers = speakers;
+        // Номера говорящих определены заново, прежние имена к ним не относятся.
+        meta.speaker_names.clear();
         self.storage.write_meta(&meta).map_err(fail)
     }
 }

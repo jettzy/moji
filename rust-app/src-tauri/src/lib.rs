@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod commands;
 pub mod diarize;
+pub mod export;
 pub mod gpu_runtime;
 pub mod llm;
 pub mod logging;
@@ -71,6 +72,8 @@ pub fn run() {
             commands::ask,
             commands::clip,
             commands::transcript_txt,
+            commands::export_transcript,
+            commands::set_speaker_names,
             commands::audio_path,
             commands::open_licenses,
             commands::setup_status,

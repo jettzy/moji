@@ -12,7 +12,8 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::audio::{self, AudioError};
-use crate::llm::answer::{self, Answer, format_time};
+use crate::llm::answer::{self, Answer};
+use crate::export;
 use crate::provision;
 use crate::llm::general;
 use crate::llm::client::{ChatClient, DEFAULT_RETRIES, REQUEST_TIMEOUT};
@@ -314,7 +315,49 @@ impl Service {
             .storage
             .read_transcript(id)
             .map_err(|_| msg("Расшифровки ещё нет."))?;
-        Ok(format_transcript(&meta.name, &transcript))
+        Ok(export::to_txt(&meta.name, &transcript, &meta.speaker_names))
+    }
+
+    /// Сохраняет имена говорящих (`names[i]` — для говорящего `i`). Пустые хвосты отбрасываются.
+    pub fn set_speaker_names(&self, id: &str, names: Vec<String>) -> Result<Meta, ServiceError> {
+        const MAX_NAMES: usize = 64;
+        const MAX_LEN: usize = 60;
+        if names.len() > MAX_NAMES {
+            return Err(msg("Слишком много говорящих."));
+        }
+        let mut names: Vec<String> = names
+            .iter()
+            .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_LEN).collect())
+            .collect();
+        while names.last().is_some_and(String::is_empty) {
+            names.pop();
+        }
+        let mut meta = self.0.storage.read_meta(id)?;
+        meta.speaker_names = names;
+        self.0.storage.write_meta(&meta)?;
+        Ok(meta)
+    }
+
+    /// Сохраняет расшифровку в файл `dest` в формате `txt` или `srt`.
+    pub fn export_transcript(&self, id: &str, format: &str, dest: &Path) -> Result<(), ServiceError> {
+        let format = export::Format::parse(format).ok_or_else(|| msg("Формат должен быть txt или srt."))?;
+        let meta = self.0.storage.read_meta(id)?;
+        let transcript = self
+            .0
+            .storage
+            .read_transcript(id)
+            .map_err(|_| msg("Расшифровки ещё нет."))?;
+        let body = match format {
+            export::Format::Txt => export::to_txt(&meta.name, &transcript, &meta.speaker_names),
+            export::Format::Srt => export::to_srt(&transcript, &meta.speaker_names),
+        };
+        // Записываем во временный файл и переименовываем: обрыв не оставит половину файла.
+        let tmp = dest.with_extension("tmp-export");
+        std::fs::write(&tmp, body)?;
+        std::fs::rename(&tmp, dest).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+        Ok(())
     }
 
     // ---- аудио ----
@@ -612,20 +655,6 @@ impl Service {
     }
 }
 
-/// Текст для сохранения: «[м:сс] Говорящий N: фраза». Номера говорящих с единицы.
-pub fn format_transcript(title: &str, t: &Transcript) -> String {
-    let mut out = format!("{title}\n\n");
-    for seg in &t.segments {
-        out.push_str(&format!("[{}] ", format_time(seg.start_ms)));
-        if let Some(s) = seg.speaker {
-            out.push_str(&format!("Говорящий {}: ", s + 1));
-        }
-        out.push_str(&seg.text);
-        out.push('\n');
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,9 +828,45 @@ mod tests {
     }
 
     #[test]
+    fn export_writes_srt_and_txt_and_rejects_bad_format() {
+        let dir = TempDir::new("export");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        let srt = dir.0.join("out.srt");
+        svc.export_transcript(&meta.id, "srt", &srt).unwrap();
+        let body = std::fs::read_to_string(&srt).unwrap();
+        assert!(body.starts_with("1
+00:00:00,000 --> 00:00:05,000
+"), "{body}");
+        let txt = dir.0.join("out.txt");
+        svc.export_transcript(&meta.id, "TXT", &txt).unwrap();
+        assert!(std::fs::read_to_string(&txt).unwrap().starts_with("a.wav
+
+[0:00]"));
+        assert!(svc.export_transcript(&meta.id, "doc", &dir.0.join("x")).is_err());
+        assert!(!dir.0.join("out.tmp-export").exists());
+    }
+
+    #[test]
+    fn speaker_names_are_saved_trimmed_and_used_in_export() {
+        let dir = TempDir::new("names");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        let saved = svc.set_speaker_names(&meta.id, vec!["  Анна   Ким ".into(), "".into(), " ".into()]).unwrap();
+        assert_eq!(saved.speaker_names, vec!["Анна Ким"]);
+        assert_eq!(svc.get(&meta.id).unwrap().meta.speaker_names, vec!["Анна Ким"]);
+        let txt = svc.transcript_txt(&meta.id).unwrap();
+        assert!(txt.contains("Анна Ким: Сегодня") && txt.contains("Говорящий 2: Дедлайн"), "{txt}");
+        assert!(svc.set_speaker_names(&meta.id, vec![String::new(); 65]).is_err());
+        assert!(svc.set_speaker_names("нет-такой", vec![]).is_err());
+    }
+
+    #[test]
     fn transcript_without_speakers_has_no_labels() {
         let t = Transcript { language: None, segments: vec![seg(3_000, 4_000, "привет", None)] };
-        assert_eq!(format_transcript("x", &t), "x\n\n[0:03] привет\n");
+        assert_eq!(export::to_txt("x", &t, &[]), "x\n\n[0:03] привет\n");
     }
 
     #[test]

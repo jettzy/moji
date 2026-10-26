@@ -274,6 +274,7 @@ const handlers = {
     return structuredClone(settings);
   },
   async set_settings({ settings: next }) {
+    if (next.llm?.file && !/\.gguf$/i.test(next.llm.file)) throw new Error("нужен файл модели в формате GGUF (расширение .gguf)");
     settings = structuredClone(next);
     return structuredClone(settings);
   },

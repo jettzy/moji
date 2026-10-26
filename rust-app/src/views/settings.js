@@ -1,8 +1,8 @@
 // Настройки: оформление, устройство, модель Whisper, модель LLM, диаризация. Каждое изменение сохраняется сразу.
 
-import { h, clear } from "../ui.js";
+import { h, clear, fileName } from "../ui.js";
 import { icon } from "../icons.js";
-import { api } from "../api.js";
+import { api, pickGguf } from "../api.js";
 import { get, set } from "../state.js";
 import { actions, notify } from "../actions.js";
 import { dropdown, slider } from "../controls.js";
@@ -11,7 +11,6 @@ import { getTheme, setTheme, THEMES } from "../theme.js";
 
 const options = (table) => Object.entries(table).map(([key, [name, hint]]) => [key, name, hint]);
 const WHISPER = options(T.settings.whisper.options);
-const LLM = options(T.settings.llm.options);
 const LANGUAGES = [
   ["ru", T.settings.language.ru],
   ["en", T.settings.language.en],
@@ -39,13 +38,30 @@ function row(title, hint, control) {
   );
 }
 
-const llmKey = (llm) => llm?.catalog ?? "custom";
+/** Ключ варианта модели: сам выбор в виде JSON, как его хранят настройки и отдаёт бэкенд. */
+const choiceKey = (choice) => JSON.stringify(choice);
+const FILE_KEY = "__file__";
+
+/** Варианты списка моделей: найденные на компьютере и из каталога, текущий свой файл и «Свой файл…». */
+function llmChoices(s, found) {
+  const t = T.settings.llm;
+  const out = found.map((o) => [choiceKey(o.choice), o.title, o.description + (o.available ? "" : ` ${t.notDownloaded}`)]);
+  const current = choiceKey(s.llm);
+  if (!out.some(([key]) => key === current)) {
+    const text = s.llm?.file ? t.file(fileName(s.llm.file)) : s.llm?.ollama ? t.ollama(s.llm.ollama) : String(current);
+    out.unshift([current, text, s.llm?.file ? t.fileHint : ""]);
+  }
+  out.push([FILE_KEY, t.fileOption, t.fileOptionHint]);
+  return out;
+}
 
 export function mountSettings(root) {
   clear(root).append(h("div.page", null, h("p.muted", null, T.settings.loading)));
 
   let saved;
   let timer = 0;
+  /** Варианты языковой модели от бэкенда (Ollama на компьютере и каталог). */
+  let foundModels = [];
   const flash = h("span.saved.t-subtitle", { role: "status" }, icon("check", 16), T.settings.saved);
 
   /**
@@ -69,15 +85,26 @@ export function mountSettings(root) {
     }
   }
 
+  /** Выбор модели: из списка или «Свой файл GGUF…» через диалог. */
+  async function chooseLlm(key) {
+    if (key !== FILE_KEY) return save({ llm: JSON.parse(key) }, { repaint: true });
+    try {
+      const path = await pickGguf();
+      if (path) return save({ llm: { file: path } }, { repaint: true });
+    } catch (e) {
+      notify(e?.message ?? e);
+    }
+    paint();
+  }
+
   function paint() {
     const s = get().settings;
     if (!s) return;
     saved = s;
     const t = T.settings;
 
-    const llmOptions = [...LLM];
-    const customLlm = s.llm?.ollama ? t.llm.ollama(s.llm.ollama) : s.llm?.file ? t.llm.file(String(s.llm.file).split(/[\/]/).pop()) : null;
-    if (customLlm) llmOptions.push(["custom", customLlm]);
+    const llmOptions = llmChoices(s, foundModels);
+    const llmHint = llmOptions.find(([key]) => key === choiceKey(s.llm))?.[2] || t.llm.hint;
 
     const groups = [
       h("section.group", null,
@@ -115,8 +142,8 @@ export function mountSettings(root) {
       ),
       h("section.group", null,
         h("h2.group__title.t-title-20", null, t.groups.ask),
-        row(t.llm.label, t.llm.hint,
-          dropdown({ options: llmOptions, value: llmKey(s.llm), label: t.llm.label, onChange: (key) => key !== "custom" && save({ llm: { catalog: key } }) })),
+        row(t.llm.label, llmHint,
+          dropdown({ options: llmOptions, value: choiceKey(s.llm), label: t.llm.label, onChange: chooseLlm })),
       ),
       h("section.group", null,
         h("h2.group__title.t-title-20", null, t.groups.about),
@@ -142,6 +169,9 @@ export function mountSettings(root) {
   (async () => {
     try {
       if (!get().settings) set({ settings: await api.getSettings() });
+      paint();
+      // Список моделей приходит от бэкенда (Ollama читается с диска), поэтому показываем экран сразу, а список дополняем.
+      foundModels = (await api.setupStatus()).llm_options ?? [];
       paint();
     } catch (e) {
       notify(e?.message ?? e);

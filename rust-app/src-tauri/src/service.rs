@@ -450,6 +450,9 @@ impl Service {
     /// Проверяет и сохраняет настройки. Применяются к следующей записи и следующему вопросу.
     pub fn set_settings(&self, new: Settings) -> Result<Settings, ServiceError> {
         new.validate().map_err(ServiceError::Message)?;
+        if lock(&self.0.settings).llm != new.llm {
+            new.check_llm_file().map_err(ServiceError::Message)?;
+        }
         new.save(&self.0.storage.settings_path())?;
         *lock(&self.0.settings) = new.clone();
         tracing::info!("настройки сохранены");
@@ -1009,6 +1012,23 @@ mod tests {
         assert_eq!(Settings::load(&svc.storage().settings_path()), tiny);
         let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
         assert_eq!(meta.model, "tiny", "новая запись берёт модель из настроек");
+    }
+
+    #[test]
+    fn own_model_file_is_checked_on_change_but_a_vanished_one_does_not_block_other_settings() {
+        let dir = TempDir::new("ownllm");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let model = dir.0.join("model.gguf");
+        let with = |llm| Settings { llm, ..Settings::default() };
+        // Нового выбора с несуществующим файлом нет.
+        assert!(svc.set_settings(with(crate::llm::models::LlmChoice::File(model.clone()))).unwrap_err().to_string().contains("не найден"));
+        std::fs::write(&model, b"GGUF").unwrap();
+        let chosen = with(crate::llm::models::LlmChoice::File(model.clone()));
+        svc.set_settings(chosen.clone()).unwrap();
+        // Файл пропал: другие настройки по-прежнему сохраняются.
+        std::fs::remove_file(&model).unwrap();
+        let tiny = Settings { whisper_model: "tiny".into(), ..chosen };
+        assert_eq!(svc.set_settings(tiny).unwrap().whisper_model, "tiny");
     }
 
     #[test]

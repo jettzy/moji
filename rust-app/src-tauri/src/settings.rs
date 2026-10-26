@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::diarize::engine::{DiarizeSettings, Speakers};
-use crate::llm::models::LlmChoice;
+use crate::llm::models::{LlmChoice, LlmModel};
 use crate::queue::pipeline::PipelineSettings;
 use crate::transcribe::models::ModelSpec;
 use crate::transcribe::whisper::DeviceMode;
@@ -62,7 +62,29 @@ impl Settings {
         if self.language.as_deref().is_some_and(str::is_empty) {
             return Err("язык задайте кодом (например, ru) или оставьте автоопределение".to_string());
         }
-        Ok(())
+        self.validate_llm()
+    }
+
+    /// Выбор языковой модели: из каталога, из Ollama или свой файл GGUF.
+    fn validate_llm(&self) -> Result<(), String> {
+        match &self.llm {
+            LlmChoice::Catalog(id) if LlmModel::find(id).is_none() => Err(format!("неизвестная модель: {id}")),
+            LlmChoice::Ollama(name) if name.trim().is_empty() => Err("имя модели Ollama не задано".to_string()),
+            LlmChoice::File(path) => {
+                let gguf = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+                if gguf { Ok(()) } else { Err("нужен файл модели в формате GGUF (расширение .gguf)".to_string()) }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Свой файл модели существует. Проверяется только при смене выбора: пропавший позже файл
+    /// не должен мешать сохранять остальные настройки (об этом скажет ответ на вопрос).
+    pub fn check_llm_file(&self) -> Result<(), String> {
+        match &self.llm {
+            LlmChoice::File(path) if !path.is_file() => Err(format!("файл модели не найден: {}", path.display())),
+            _ => Ok(()),
+        }
     }
 
     /// Часть настроек, нужная конвейеру обработки.
@@ -133,6 +155,28 @@ mod tests {
         let old = Settings::load(&path);
         assert_eq!(old.whisper_model, "tiny");
         assert_eq!(old.device, DeviceMode::Auto);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn llm_choice_is_validated() {
+        let dir = temp("llm");
+        let gguf = dir.join("my-model.GGUF");
+        fs::write(&gguf, b"GGUF").unwrap();
+        let other = dir.join("notes.txt");
+        fs::write(&other, b"x").unwrap();
+        let with = |llm| Settings { llm, ..Settings::default() };
+        assert!(with(LlmChoice::File(gguf.clone())).validate().is_ok(), "расширение без учёта регистра");
+        assert!(with(LlmChoice::File(other)).validate().unwrap_err().contains("GGUF"));
+        // Существование файла проверяется отдельно и только при смене выбора.
+        let missing = with(LlmChoice::File(dir.join("нет.gguf")));
+        assert!(missing.validate().is_ok());
+        assert!(missing.check_llm_file().unwrap_err().contains("не найден"));
+        assert!(with(LlmChoice::File(gguf.clone())).check_llm_file().is_ok());
+        assert!(with(LlmChoice::Ollama("gemma4:12b".into())).validate().is_ok());
+        assert!(with(LlmChoice::Ollama("  ".into())).validate().is_err());
+        assert!(with(LlmChoice::Catalog("gemma-4-e4b".into())).validate().is_ok());
+        assert!(with(LlmChoice::Catalog("нет".into())).validate().is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 

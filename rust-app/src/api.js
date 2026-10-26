@@ -77,6 +77,25 @@ export async function pickFiles() {
 }
 
 /**
+ * Выбор файла модели GGUF. Возвращает путь или `null`, если пользователь отказался.
+ * В браузере (заглушка) путём служит имя файла.
+ */
+export async function pickGguf() {
+  if (inTauri) {
+    const dialog = tauri.dialog;
+    if (!dialog?.open) throw T.files.pickUnavailable;
+    const picked = await dialog.open({ multiple: false, filters: [{ name: T.settings.llm.fileDialogTitle, extensions: ["gguf"] }] });
+    return picked ?? null;
+  }
+  return new Promise((resolve) => {
+    const input = Object.assign(document.createElement("input"), { type: "file", accept: ".gguf" });
+    input.addEventListener("change", () => resolve(input.files[0]?.name ?? null));
+    input.addEventListener("cancel", () => resolve(null));
+    input.click();
+  });
+}
+
+/**
  * Диалог «Сохранить как». Возвращает путь или `null`, если пользователь отказался.
  * В браузере (заглушка) путём служит предложенное имя.
  */

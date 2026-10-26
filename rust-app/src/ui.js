@@ -135,3 +135,6 @@ export function confirmDialog({ title, text, confirm, cancel, danger = false }) 
     cancelBtn.focus();
   });
 }
+
+/** Имя файла из пути с любыми разделителями. */
+export const fileName = (path) => String(path).split(/[\\/]/).pop();

@@ -28,7 +28,7 @@ $ffmpegSha = "9b1907a3871eed4564ee745f04cc53c8713f3db7b3e2bed7805da3521769901a"
 
 if (-not $TargetDir) { throw "Укажите -TargetDir или задайте CARGO_TARGET_DIR (каталог сборки cargo)." }
 $bin = Join-Path $TargetDir $Profile
-if (-not (Test-Path (Join-Path $bin "rust-app.exe"))) { throw "Нет $bin\rust-app.exe: сначала `cargo build --$Profile`." }
+if (-not ((Test-Path (Join-Path $bin "rust-app.exe")) -or (Test-Path (Join-Path $bin "transcribe.exe")))) { throw "Нет exe в ${bin}: сначала cargo build --$Profile или tauri build." }
 
 New-Item -ItemType Directory -Force $runtime, $cache | Out-Null
 Get-ChildItem $runtime -File | Where-Object { $_.Name -notin @(".gitignore", "README.md") } | Remove-Item -Force
@@ -51,6 +51,9 @@ $inner = Join-Path $tmp $ffmpegName
 Copy-Item (Join-Path $inner "bin\ffmpeg.exe") $runtime
 Copy-Item (Join-Path $inner "LICENSE.txt") (Join-Path $runtime "ffmpeg-LICENSE.txt")
 Remove-Item $tmp -Recurse -Force
+
+# --- перечень сторонних лицензий (создаётся scripts/gen-notices.py) ---
+Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.md") (Join-Path $runtime "THIRD-PARTY-NOTICES.txt")
 
 # --- sherpa-onnx и ONNX Runtime ---
 foreach ($n in "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll") {

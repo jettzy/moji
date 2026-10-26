@@ -214,6 +214,9 @@ const handlers = {
   async transcript_txt() {
     return SEGMENTS.map(([, , sp, t]) => `[${sp + 1}] ${t}`).join("\n");
   },
+  async open_licenses() {
+    throw "В браузере файл с лицензиями не открывается.";
+  },
   async setup_status() {
     llmComponent();
     return { components: structuredClone(components), ffmpeg_found: true, llm_options: structuredClone(llmOptions), installing };

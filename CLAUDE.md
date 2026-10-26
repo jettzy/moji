@@ -28,7 +28,7 @@
 
 **primitives/** — основа дизайн-системы (токены, шрифты, иконки). Подробности в `primitives/README.md`.
 - Цвета: `primitives/colors.css`, значения в `colors.md`. Использовать только переменные (`--background`, `--surface`, `--primary-*`, `--accent-*`), не писать hex в стилях. Тема: светлая и тёмная переключаются автоматически по `prefers-color-scheme`, принудительно через `data-color-scheme="light|dark"` на `<html>`. Устаревшие `--elevation-*`, `--background-primary`, `--background-secondary` не использовать.
-- Типографика: `primitives/typography.css` (шрифт «SB Sans Interface», подключается из `primitives/fonts/`), стили в `TYPOGRAPHY.md` (`title-*`, `body` и др.). Размеры шрифтов не задавать вручную.
+- Типографика: размеры и стили из `primitives/typography.css` и `TYPOGRAPHY.md` (`title-*`, `body` и др.) скопированы в `rust-app/src/typography.css`, шрифт там PT Sans Caption (SIL OFL, файлы в `rust-app/src/fonts/`). Файлы SB Sans из `primitives/fonts/` в приложение не подключать: лицензия на них не подтверждена. Размеры шрифтов не задавать вручную.
 - Отступы и радиусы: `primitives/layout.css`, переменные `--ui-space-*` и `--ui-radius-*`. Файл сгенерирован из `layout.json`, не править.
 - Иконки: SVG-файлы в `primitives/icons/{round,sharp}/{line,solid}/<имя>.svg`, класс `.deslop-icon` из `icons.css`, цвет через `currentColor`. React-обёртки (`icons-react*`, `material-symbols-react*`) в проекте не нужны, их не использовать.
 - Проверка цветовых токенов, если менялись: `node primitives/scripts/check-color-tokens.mjs`.

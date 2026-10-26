@@ -72,6 +72,7 @@ pub fn run() {
             commands::clip,
             commands::transcript_txt,
             commands::audio_path,
+            commands::open_licenses,
             commands::setup_status,
             commands::setup_install,
             commands::setup_cancel,

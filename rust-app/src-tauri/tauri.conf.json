@@ -45,7 +45,7 @@
     "resources": {
       "runtime/*.exe": "./",
       "runtime/*.dll": "./",
-      "runtime/*-LICENSE.txt": "./"
+      "runtime/*.txt": "./"
     },
     "windows": {
       "nsis": {

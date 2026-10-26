@@ -94,6 +94,18 @@ pub fn audio_path(service: State<'_, Service>, id: String) -> Result<String, Str
     service.audio_path(&id).map(|p| p.display().to_string()).map_err(text)
 }
 
+/// Открывает перечень сторонних лицензий, который лежит рядом с программой
+/// (в разработке — в корне проекта).
+#[tauri::command]
+pub fn open_licenses() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let found = exe.ancestors().skip(1).take(6).find_map(|dir| {
+        ["THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.md"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
+    });
+    let file = found.ok_or("Файл с лицензиями не найден рядом с программой.")?;
+    tauri_plugin_opener::open_path(file, None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn setup_status(service: State<'_, Service>) -> crate::service::SetupStatus {
     service.setup_status()

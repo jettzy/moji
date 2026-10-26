@@ -1,5 +1,5 @@
 import "../../primitives/colors.css";
-import "../../primitives/typography.css";
+import "./typography.css";
 import "../../primitives/layout.css";
 import "../../primitives/icons.css";
 import "./style.css";

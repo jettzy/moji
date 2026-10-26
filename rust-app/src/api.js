@@ -21,6 +21,7 @@ export const api = {
   clip: (id, startMs, endMs, format, dest = null) =>
     call("clip", { id, startMs, endMs, format, dest }),
   audioPath: (id) => call("audio_path", { id }),
+  openLicenses: () => call("open_licenses"),
   setupStatus: () => call("setup_status"),
   setupInstall: (ids) => call("setup_install", { ids }),
   setupCancel: () => call("setup_cancel"),

@@ -4,19 +4,25 @@
   "version": "0.1.0",
   "identifier": "com.arx.rust-app",
   "build": {
-    "frontendDist": "../src"
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "rust-app",
-        "width": 800,
-        "height": 600
+        "title": "Расшифровка",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 880,
+        "minHeight": 600
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": { "enable": true, "scope": [] }
     }
   },
   "bundle": {

@@ -46,6 +46,11 @@ pub async fn delete(service: State<'_, Service>, id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub fn retry(service: State<'_, Service>, id: String) -> Result<(), String> {
+    service.retry(&id).map_err(text)
+}
+
+#[tauri::command]
 pub fn cancel(service: State<'_, Service>, id: String) -> Result<(), String> {
     service.cancel(&id).map_err(text)
 }
@@ -81,6 +86,38 @@ pub async fn clip(
 #[tauri::command]
 pub fn transcript_txt(service: State<'_, Service>, id: String) -> Result<String, String> {
     service.transcript_txt(&id).map_err(text)
+}
+
+/// Путь к исходному файлу записи для плеера.
+#[tauri::command]
+pub fn audio_path(service: State<'_, Service>, id: String) -> Result<String, String> {
+    service.audio_path(&id).map(|p| p.display().to_string()).map_err(text)
+}
+
+#[tauri::command]
+pub fn setup_status(service: State<'_, Service>) -> crate::service::SetupStatus {
+    service.setup_status()
+}
+
+/// Скачивает компоненты; ход виден по событию `setup`. Команда возвращается, когда всё закончено.
+#[tauri::command]
+pub async fn setup_install(
+    app: tauri::AppHandle,
+    service: State<'_, Service>,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    blocking(&service, move |s| {
+        s.setup_install(&ids, &mut |event| {
+            let _ = app.emit("setup", event);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn setup_cancel(service: State<'_, Service>) {
+    service.setup_cancel();
 }
 
 #[tauri::command]

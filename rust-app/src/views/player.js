@@ -1,0 +1,118 @@
+// Плеер записи. Когда у записи есть адрес звука (I5), играет <audio>.
+// Пока адреса нет (заглушка в браузере), ход воспроизведения имитируется таймером.
+
+import { h, formatTime } from "../ui.js";
+import { icon } from "../icons.js";
+
+export function createPlayer({ durationMs, onTime }) {
+  let audio = null;
+  let playing = false;
+  let position = 0;
+  let last = 0;
+  let raf = 0;
+
+  const fill = h("div.range__fill");
+  const thumb = h("div.range__thumb");
+  const current = h("span.t-subtitle.player__time", null, "0:00");
+  const total = h("span.t-subtitle.player__time", null, formatTime(durationMs));
+  const playIcon = h("span.icon");
+  const button = h("button.player__play", { type: "button", onclick: toggle, "aria-label": "Воспроизвести" }, playIcon);
+  const range = h("div.range", { onpointerdown: onPointer, role: "slider", tabIndex: 0, "aria-label": "Позиция в записи" }, h("div.range__track", null, fill), thumb);
+  range.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") seek(position - 5000);
+    if (e.key === "ArrowRight") seek(position + 5000);
+  });
+  const el = h("div.player", null, button, current, range, total);
+  setIcon();
+
+  function setIcon() {
+    playIcon.replaceChildren(icon(playing ? "pause" : "play", 22));
+    button.setAttribute("aria-label", playing ? "Пауза" : "Воспроизвести");
+  }
+
+  function render() {
+    const ratio = durationMs ? Math.min(position / durationMs, 1) : 0;
+    fill.style.width = `${ratio * 100}%`;
+    thumb.style.left = `${ratio * 100}%`;
+    current.textContent = formatTime(position);
+    range.setAttribute("aria-valuenow", Math.round(position / 1000));
+    onTime?.(position);
+  }
+
+  function frame(now) {
+    if (!playing) return;
+    if (audio) position = audio.currentTime * 1000;
+    else {
+      position += now - last;
+      last = now;
+    }
+    if (position >= durationMs) {
+      position = durationMs;
+      pause();
+    }
+    render();
+    if (playing) raf = requestAnimationFrame(frame);
+  }
+
+  function play() {
+    if (position >= durationMs) position = 0;
+    playing = true;
+    last = performance.now();
+    audio?.play().catch(() => pause());
+    setIcon();
+    raf = requestAnimationFrame(frame);
+  }
+
+  function pause() {
+    playing = false;
+    audio?.pause();
+    cancelAnimationFrame(raf);
+    setIcon();
+  }
+
+  function toggle() {
+    if (playing) pause();
+    else play();
+  }
+
+  function seek(ms) {
+    position = Math.min(Math.max(ms, 0), durationMs);
+    if (audio) audio.currentTime = position / 1000;
+    render();
+  }
+
+  function onPointer(e) {
+    const rect = range.getBoundingClientRect();
+    const move = (ev) => seek(((ev.clientX - rect.left) / rect.width) * durationMs);
+    move(e);
+    range.setPointerCapture(e.pointerId);
+    range.addEventListener("pointermove", move);
+    range.addEventListener("pointerup", () => range.removeEventListener("pointermove", move), { once: true });
+  }
+
+  return {
+    el,
+    seek,
+    /** Перейти к моменту и сразу играть. */
+    playFrom(ms) {
+      seek(ms);
+      if (!playing) play();
+    },
+    /** Подключает звук. Если игра уже шла по таймеру, она продолжится со звуком. */
+    setSource(src) {
+      const was = playing;
+      pause();
+      audio = new Audio(src);
+      audio.addEventListener("error", () => {
+        audio = null;
+      });
+      audio.currentTime = position / 1000;
+      if (was) play();
+    },
+    destroy() {
+      pause();
+      audio?.removeAttribute("src");
+      audio = null;
+    },
+  };
+}

@@ -1,0 +1,166 @@
+// Действия пользователя: меняют состояние и вызывают бэкенд. Экраны только рисуют.
+
+import { api, pickFile } from "./api.js";
+import { get, set } from "./state.js";
+
+let noticeTimer = 0;
+
+export function notify(message) {
+  clearTimeout(noticeTimer);
+  set({ notice: String(message) });
+  noticeTimer = setTimeout(() => set({ notice: null }), 6000);
+}
+
+async function guard(work) {
+  try {
+    return await work();
+  } catch (e) {
+    notify(e?.message ?? e);
+    return undefined;
+  }
+}
+
+async function refreshList() {
+  const records = await api.list();
+  set({ records });
+}
+
+async function loadCurrent(id) {
+  const current = await api.get(id);
+  if (get().selectedId === id) set({ current });
+}
+
+export const actions = {
+  home() {
+    set({ view: "home", selectedId: null, current: null });
+  },
+
+  settings() {
+    set({ view: "settings", selectedId: null, current: null });
+  },
+
+  open(id) {
+    set({ view: "record", selectedId: id, current: null });
+    return guard(() => loadCurrent(id));
+  },
+
+  async pickAndUpload() {
+    await guard(async () => {
+      const path = await pickFile();
+      if (path) await actions.upload(path);
+    });
+  },
+
+  upload(path) {
+    return guard(async () => {
+      const meta = await api.upload(path);
+      await refreshList();
+      set({ view: "home", selectedId: null, current: null });
+      return meta;
+    });
+  },
+
+  remove(id) {
+    return guard(async () => {
+      await api.remove(id);
+      await refreshList();
+      if (get().selectedId === id) actions.home();
+    });
+  },
+
+  cancel(id) {
+    return guard(() => api.cancel(id));
+  },
+
+  /** Обработать запись заново (после ошибки, прерывания или чтобы определить говорящих). */
+  retry(id) {
+    return guard(async () => {
+      await api.retry(id);
+      await refreshList();
+      await loadCurrent(id);
+    });
+  },
+
+  copyText(id) {
+    return guard(async () => {
+      const text = await api.transcriptTxt(id);
+      await navigator.clipboard.writeText(text);
+      notify("Текст скопирован.");
+    });
+  },
+
+  clip(id, startMs, endMs) {
+    return guard(async () => {
+      const path = await api.clip(id, startMs, endMs, "mp3");
+      notify(`Отрезок сохранён: ${path}`);
+    });
+  },
+
+  setupOpen() {
+    set({ view: "setup", selectedId: null, current: null });
+  },
+
+  setupRefresh() {
+    return guard(async () => {
+      const [setup, settings] = await Promise.all([api.setupStatus(), get().settings ?? api.getSettings()]);
+      set({ setup, settings });
+    });
+  },
+
+  /** При запуске: если нет модели распознавания, сразу открываем экран подготовки. */
+  async setupBoot() {
+    await actions.setupRefresh();
+    const status = get().setup;
+    // Нет выбранной модели, но на компьютере есть другая (например, из Ollama): берём её, качать нечего.
+    const llm = status?.components.find((c) => c.id === "llm");
+    const ready = status?.llm_options.find((o) => o.available);
+    if (llm && !llm.installed && ready) await actions.chooseLlm(ready.choice);
+    if (get().setup?.components.some((c) => c.required && !c.installed)) actions.setupOpen();
+  },
+
+  setupInstall(ids) {
+    return guard(async () => {
+      set({ setupProgress: {}, setup: { ...get().setup, installing: true } });
+      try {
+        await api.setupInstall(ids);
+      } finally {
+        await actions.setupRefresh();
+      }
+    });
+  },
+
+  setupCancel() {
+    return guard(() => api.setupCancel());
+  },
+
+  async chooseLlm(choice) {
+    await guard(async () => {
+      const settings = get().settings ?? (await api.getSettings());
+      set({ settings: await api.setSettings({ ...settings, llm: choice }) });
+      await actions.setupRefresh();
+    });
+  },
+
+  /** Событие скачивания от бэкенда. */
+  onSetup(event) {
+    set({ setupProgress: { ...get().setupProgress, [event.id]: event } });
+    if (["done", "error", "cancelled"].includes(event.state)) actions.setupRefresh();
+  },
+
+  /** События очереди от бэкенда. */
+  onState({ id, status, error }) {
+    const state = get();
+    const records = state.records.map((m) => (m.id === id ? { ...m, status, error } : m));
+    const progress = { ...state.progress };
+    if (status !== "processing") delete progress[id];
+    set({ records, progress });
+    if (state.selectedId === id) guard(() => loadCurrent(id));
+    guard(refreshList);
+  },
+
+  onProgress({ id, stage, percent, device }) {
+    set({ progress: { ...get().progress, [id]: { stage, percent, device } } });
+  },
+
+  refreshList: () => guard(refreshList),
+};

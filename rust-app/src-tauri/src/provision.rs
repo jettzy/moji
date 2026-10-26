@@ -1,0 +1,340 @@
+//! Компоненты, которые приложение скачивает при первом запуске: модель Whisper, модели
+//! определения говорящих, смысловой поиск, движок llama.cpp и языковая модель.
+//! Модуль знает, что уже установлено и что скачать, и качает по одному компоненту
+//! с общим прогрессом в байтах. Интерфейс только показывает его.
+
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+use serde::Serialize;
+
+use crate::diarize::models as diarize_models;
+use crate::llm::install;
+use crate::llm::models::{LlmChoice, LlmModel, resolve};
+use crate::llm::server::Build;
+use crate::llm::setup::{self, ModelOption};
+use crate::search::embed::{Embedder, cache_dir};
+use crate::settings::Settings;
+use crate::storage::Storage;
+use crate::transcribe::models::{ModelSpec, download_model};
+use crate::transcribe::whisper::DeviceMode;
+
+pub const WHISPER: &str = "whisper";
+pub const DIARIZE: &str = "diarize";
+pub const SEARCH: &str = "search";
+pub const LLAMA: &str = "llama";
+pub const LLM: &str = "llm";
+
+/// Порядок установки: сначала то, без чего расшифровка не работает.
+pub const ORDER: &[&str] = &[WHISPER, DIARIZE, SEARCH, LLAMA, LLM];
+
+/// Размер смыслового поиска на диске. Скачивает его библиотека без прогресса, поэтому приблизительно.
+const SEARCH_SIZE: u64 = 240_000_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Component {
+    pub id: &'static str,
+    pub title: String,
+    pub description: String,
+    /// Сколько скачать, байт. 0, если всё уже на месте.
+    pub size: u64,
+    pub installed: bool,
+    /// Без него приложение не работает.
+    pub required: bool,
+    /// Прогресс в байтах известен (у смыслового поиска нет).
+    pub measurable: bool,
+}
+
+/// Что нужно знать об окружении.
+pub struct Context<'a> {
+    pub storage: &'a Storage,
+    pub settings: &'a Settings,
+    pub ollama_dir: Option<&'a Path>,
+}
+
+/// Драйвер NVIDIA установлен (на Windows это `nvcuda.dll`). Без него CUDA-сборка бесполезна.
+pub fn nvidia_driver_present() -> bool {
+    cfg!(windows) && Path::new(r"C:\Windows\System32\nvcuda.dll").is_file()
+}
+
+/// Режим устройства для выбора сборок llama.cpp: в «Авто» без видеокарты CUDA-сборку не качаем.
+fn builds_mode(mode: DeviceMode, nvidia: bool) -> DeviceMode {
+    if mode == DeviceMode::Auto && !nvidia { DeviceMode::CpuOnly } else { mode }
+}
+
+fn missing_builds(ctx: &Context, nvidia: bool) -> Vec<Build> {
+    setup::missing_builds(&ctx.storage.llama_dir(), builds_mode(ctx.settings.device, nvidia))
+}
+
+fn build_artifacts(builds: &[Build]) -> Vec<(String, u64)> {
+    builds.iter().flat_map(|b| install::artifacts(*b)).map(|a| (a.name, a.size)).collect()
+}
+
+fn search_installed(models_dir: &Path) -> bool {
+    let snapshots = cache_dir(models_dir)
+        .join("models--Qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q")
+        .join("snapshots");
+    std::fs::read_dir(snapshots).into_iter().flatten().flatten().any(|snap| {
+        std::fs::read_dir(snap.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|f| f.path().extension().is_some_and(|e| e == "onnx"))
+    })
+}
+
+fn llm_model(settings: &Settings) -> Option<&'static LlmModel> {
+    match &settings.llm {
+        LlmChoice::Catalog(id) => LlmModel::find(id),
+        _ => None,
+    }
+}
+
+/// Состояние всех компонентов для текущих настроек.
+pub fn components(ctx: &Context) -> Vec<Component> {
+    components_with(ctx, nvidia_driver_present())
+}
+
+pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
+    let models = ctx.storage.models_dir();
+    let mut out = Vec::new();
+
+    if let Some(spec) = ModelSpec::find(&ctx.settings.whisper_model) {
+        let installed = spec.is_installed(&models);
+        out.push(Component {
+            id: WHISPER,
+            title: format!("Распознавание речи, Whisper {}", spec.name),
+            description: "Превращает звук в текст. Без неё расшифровка не работает.".into(),
+            size: if installed { 0 } else { spec.size },
+            installed,
+            required: true,
+            measurable: true,
+        });
+    }
+
+    let diarize_missing: u64 =
+        diarize_models::ALL.iter().filter(|m| !m.is_installed(&models)).map(|m| m.size).sum();
+    out.push(Component {
+        id: DIARIZE,
+        title: "Определение говорящих".into(),
+        description: "Подписывает реплики по участникам разговора.".into(),
+        size: diarize_missing,
+        installed: diarize_models::all_installed(&models),
+        required: false,
+        measurable: true,
+    });
+
+    let search_ok = search_installed(&models);
+    out.push(Component {
+        id: SEARCH,
+        title: "Смысловой поиск".into(),
+        description: "Находит в записи фразы по смыслу, а не только по точным словам.".into(),
+        size: if search_ok { 0 } else { SEARCH_SIZE },
+        installed: search_ok,
+        required: false,
+        measurable: false,
+    });
+
+    let builds = missing_builds(ctx, nvidia);
+    let llama_bytes: u64 = build_artifacts(&builds).iter().map(|a| a.1).sum();
+    out.push(Component {
+        id: LLAMA,
+        title: "Движок языковой модели".into(),
+        description: if nvidia {
+            "Запускает модель, которая пишет ответы. Видеокарта NVIDIA ускорит ответы.".into()
+        } else {
+            "Запускает модель, которая пишет ответы. Видеокарты NVIDIA не найдено, ответы будут считаться на процессоре.".into()
+        },
+        size: llama_bytes,
+        installed: builds.is_empty(),
+        required: false,
+        measurable: true,
+    });
+
+    let model_ready = resolve(&ctx.settings.llm, &models, ctx.ollama_dir).is_ok();
+    let (title, size) = match (&ctx.settings.llm, llm_model(ctx.settings)) {
+        (_, Some(m)) => (format!("Языковая модель, {}", m.title), m.size),
+        (LlmChoice::Ollama(name), _) => (format!("Языковая модель, {name} (Ollama)"), 0),
+        _ => ("Языковая модель, свой файл".to_string(), 0),
+    };
+    out.push(Component {
+        id: LLM,
+        title,
+        description: "Пишет ответы на вопросы по записи. Без неё ответы собираются из найденных фраз.".into(),
+        size: if model_ready { 0 } else { size },
+        installed: model_ready,
+        required: false,
+        measurable: true,
+    });
+    out
+}
+
+/// Варианты языковой модели для выбора на экране.
+pub fn llm_options(ctx: &Context) -> Vec<ModelOption> {
+    setup::model_options(&ctx.storage.models_dir(), ctx.ollama_dir)
+}
+
+/// Пересчёт прогресса по нескольким файлам в общий: `sizes` — файлы в порядке скачивания.
+struct Overall {
+    sizes: Vec<(String, u64)>,
+}
+
+impl Overall {
+    fn total(&self) -> u64 {
+        self.sizes.iter().map(|s| s.1).sum()
+    }
+
+    fn done(&self, file: &str, done: u64) -> u64 {
+        let before: u64 = self.sizes.iter().take_while(|s| s.0 != file).map(|s| s.1).sum();
+        before + done
+    }
+}
+
+/// Скачивает один компонент. `progress(скачано, всего)` в байтах всего компонента.
+pub fn install_component(
+    id: &str,
+    ctx: &Context,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    let models = ctx.storage.models_dir();
+    match id {
+        WHISPER => {
+            download_model(&ctx.settings.whisper_model, &models, cancel, progress)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+        DIARIZE => {
+            let all = Overall {
+                sizes: diarize_models::ALL.iter().map(|m| (m.file_name.to_string(), m.size)).collect(),
+            };
+            let total = all.total();
+            diarize_models::download_missing(&models, cancel, &mut |file, done, _| {
+                progress(all.done(file, done), total)
+            })
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        }
+        SEARCH => {
+            progress(0, 0);
+            Embedder::new(&cache_dir(&models)).map(|_| ()).map_err(|e| e.to_string())
+        }
+        LLAMA => {
+            let builds = missing_builds(ctx, nvidia_driver_present());
+            let all = Overall { sizes: build_artifacts(&builds) };
+            let total = all.total();
+            let base = ctx.storage.llama_dir();
+            for build in builds {
+                install::install(&base, build, cancel, &mut |file, done, _| {
+                    progress(all.done(file, done), total)
+                })
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        LLM => {
+            let Some(model) = llm_model(ctx.settings) else {
+                // Модель Ollama или свой файл не скачиваются: проверяем, что они на месте.
+                return resolve(&ctx.settings.llm, &models, ctx.ollama_dir)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+            };
+            model.download(&models, cancel, progress).map(|_| ()).map_err(|e| e.to_string())
+        }
+        other => Err(format!("неизвестный компонент: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rust-app-provision-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn find<'a>(c: &'a [Component], id: &str) -> &'a Component {
+        c.iter().find(|c| c.id == id).unwrap()
+    }
+
+    #[test]
+    fn empty_install_needs_everything_and_whisper_is_required() {
+        let dir = tmp("empty");
+        let storage = Storage::open(dir.clone()).unwrap();
+        let settings = Settings::default();
+        let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
+        let c = components_with(&ctx, true);
+        assert_eq!(c.iter().map(|c| c.id).collect::<Vec<_>>(), ORDER);
+        assert!(c.iter().all(|c| !c.installed && c.size > 0));
+        assert!(find(&c, WHISPER).required);
+        assert!(c.iter().filter(|c| c.required).count() == 1);
+        assert_eq!(find(&c, WHISPER).size, ModelSpec::find("small").unwrap().size);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn llama_without_nvidia_downloads_only_cpu_build() {
+        let dir = tmp("nonvidia");
+        let storage = Storage::open(dir.clone()).unwrap();
+        let settings = Settings::default();
+        let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
+        let with = find(&components_with(&ctx, true), LLAMA).size;
+        let without = find(&components_with(&ctx, false), LLAMA).size;
+        assert!(without < 30_000_000, "{without}");
+        assert!(with > 500_000_000, "{with}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn installed_whisper_model_has_zero_size() {
+        let dir = tmp("whisper");
+        let storage = Storage::open(dir.clone()).unwrap();
+        let spec = ModelSpec::find("small").unwrap();
+        fs::create_dir_all(storage.models_dir()).unwrap();
+        let f = fs::File::create(spec.path_in(&storage.models_dir())).unwrap();
+        f.set_len(spec.size).unwrap();
+        let settings = Settings::default();
+        let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
+        let w = find(&components_with(&ctx, true), WHISPER).clone();
+        assert!(w.installed);
+        assert_eq!(w.size, 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn overall_progress_adds_finished_files() {
+        let o = Overall { sizes: vec![("a".into(), 10), ("b".into(), 30)] };
+        assert_eq!(o.total(), 40);
+        assert_eq!(o.done("a", 4), 4);
+        assert_eq!(o.done("b", 5), 15);
+    }
+
+    #[test]
+    fn unknown_component_is_an_error() {
+        let dir = tmp("unknown");
+        let storage = Storage::open(dir.clone()).unwrap();
+        let settings = Settings::default();
+        let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
+        let r = install_component("нет", &ctx, &AtomicBool::new(false), &mut |_, _| {});
+        assert!(r.unwrap_err().contains("неизвестный"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_ollama_model_is_not_ready_and_not_downloaded() {
+        let dir = tmp("ollama");
+        let storage = Storage::open(dir.clone()).unwrap();
+        let settings = Settings { llm: LlmChoice::Ollama("нет:1b".into()), ..Settings::default() };
+        let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
+        let c = components_with(&ctx, true);
+        let llm = find(&c, LLM);
+        assert!(!llm.installed);
+        assert_eq!(llm.size, 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+}

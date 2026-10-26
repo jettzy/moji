@@ -25,6 +25,8 @@ function Resolve-Claude {
     $bundled = Get-ChildItem -Path (Join-Path $env:APPDATA 'Claude\claude-code') -Filter claude.exe -Recurse -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($bundled) { return $bundled.FullName }
+    $local = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+    if (Test-Path $local) { return $local }
     throw 'claude CLI не найден ни в PATH, ни в каталоге приложения Claude.'
 }
 $claudeExe = Resolve-Claude

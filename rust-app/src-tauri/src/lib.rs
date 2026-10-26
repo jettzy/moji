@@ -3,6 +3,7 @@ pub mod commands;
 pub mod diarize;
 pub mod llm;
 pub mod logging;
+pub mod provision;
 pub mod queue;
 pub mod search;
 pub mod service;
@@ -28,6 +29,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             use tauri::Manager;
             let root = storage::data_root(app.path().app_local_data_dir()?);
@@ -37,6 +39,8 @@ pub fn run() {
             if let Err(e) = logging::init(&st.log_path()) {
                 eprintln!("журнал не подключён: {e}");
             }
+            // Звук записей отдаётся интерфейсу через asset://, только из каталога данных.
+            app.asset_protocol_scope().allow_directory(st.root(), true)?;
             tracing::info!(root = %st.root().display(), "приложение запущено");
             let ffmpeg = audio::locate_ffmpeg()
                 .map_err(|e| tracing::warn!("{e}"))
@@ -60,9 +64,14 @@ pub fn run() {
             commands::get,
             commands::delete,
             commands::cancel,
+            commands::retry,
             commands::ask,
             commands::clip,
             commands::transcript_txt,
+            commands::audio_path,
+            commands::setup_status,
+            commands::setup_install,
+            commands::setup_cancel,
             commands::get_settings,
             commands::set_settings,
         ])

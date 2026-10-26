@@ -51,7 +51,7 @@ impl Pipeline {
             let path = spec.path_in(&self.storage.models_dir());
             if !path.is_file() {
                 return Err(JobError::Failed(format!(
-                    "модель whisper {model} не скачана, скачайте её в настройках"
+                    "модель whisper {model} не скачана: откройте «Настройки», раздел «Модели и компоненты»"
                 )));
             }
             self.loaded = None; // освободить память прежней модели до загрузки новой
@@ -101,6 +101,22 @@ impl Processor for Pipeline {
 
         if settings.diarize.enabled {
             stage(Stage::Diarizing, None, device);
+            // Модели диаризации скачиваются при первой необходимости (около 40 МБ).
+            let models = self.storage.models_dir();
+            if !crate::diarize::models::all_installed(&models) {
+                let mut last = 0;
+                let downloaded = crate::diarize::models::download_missing(&models, cancel.as_ref(), &mut |_, done, total| {
+                    let percent = if total > 0 { (done * 100 / total) as i32 } else { 0 };
+                    if percent != last {
+                        last = percent;
+                        stage(Stage::Diarizing, Some(percent), device);
+                    }
+                });
+                if let Err(e) = downloaded {
+                    tracing::warn!(id = %meta.id, "модели диаризации не скачаны: {e}");
+                }
+                stage(Stage::Diarizing, None, device);
+            }
         }
         // Диаризация необязательна: её сбой не отменяет готовую расшифровку.
         let speakers =

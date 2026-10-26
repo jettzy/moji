@@ -324,12 +324,17 @@ mod tests {
     }
 
     /// Реальная установка CPU-сборки (24 МБ) с GitHub. Нужна сеть.
-    /// Запуск: `cargo test real_llama_install -- --ignored`.
+    /// Запуск: `cargo test real_llama_install -- --ignored`. С `LLAMA_INSTALL_DIR` ставит
+    /// в этот каталог, а `LLAMA_INSTALL_CUDA=1` берёт сборку CUDA (около 590 МБ).
     #[test]
     #[ignore]
     fn real_llama_install() {
-        let base = tmp_dir("real");
-        let exe = install(&base, Build::Cpu, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
-        assert!(exe.is_file() && is_installed(&base, Build::Cpu));
+        let base = std::env::var_os("LLAMA_INSTALL_DIR").map_or_else(|| tmp_dir("real"), PathBuf::from);
+        let build = if std::env::var_os("LLAMA_INSTALL_CUDA").is_some() { Build::Cuda } else { Build::Cpu };
+        let exe = install(&base, build, &AtomicBool::new(false), &mut |name, done, total| {
+            println!("{name}: {done}/{total}");
+        })
+        .unwrap();
+        assert!(exe.is_file() && is_installed(&base, build));
     }
 }

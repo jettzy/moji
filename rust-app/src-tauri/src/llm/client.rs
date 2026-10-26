@@ -192,8 +192,11 @@ pub(crate) mod testserver {
                 let n = c.fetch_add(1, Ordering::SeqCst);
                 let reply = replies[n.min(replies.len() - 1)].clone();
                 thread::spawn(move || {
+                    // Читаем запрос целиком (большие запросы приходят частями), иначе клиент
+                    // получит сброс соединения до ответа.
                     let mut buf = [0u8; 8192];
-                    let _ = s.read(&mut buf);
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(150)));
+                    while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
                     thread::sleep(reply.delay);
                     let _ = write!(
                         s,

@@ -205,16 +205,121 @@ pub fn label_speakers(
     Ok(Some(apply_speakers(transcript, &turns)))
 }
 
-/// Проставляет `speaker` сегментам по перекрытию. Возвращает число разных говорящих.
+/// Куски короче этого не считаются отдельной репликой (шум, «угу», ошибка границы).
+const MIN_PIECE_MS: u64 = 1200;
+/// Говорящий, которого слышно меньше этого времени суммарно, считается шумом.
+const NOISE_MIN_MS: u64 = 1500;
+/// Паузу между репликами одного говорящего короче этой склеиваем.
+const MERGE_GAP_MS: u64 = 600;
+
+/// Проставляет `speaker` сегментам по перекрытию; говорящие нумеруются с нуля по порядку появления. Сегмент, в котором говорили двое
+/// (whisper режет по паузам, а не по смене говорящего), делится на части по границам реплик.
+/// Возвращает число разных говорящих.
 pub fn apply_speakers(transcript: &mut Transcript, turns: &[SpeakerTurn]) -> u32 {
-    let labels = assign_speakers(&transcript.segments, turns);
-    for (seg, label) in transcript.segments.iter_mut().zip(labels) {
-        seg.speaker = label;
+    let turns = drop_noise_speakers(turns);
+    let segments = std::mem::take(&mut transcript.segments);
+    transcript.segments = segments.into_iter().flat_map(|seg| split_segment(seg, &turns)).collect();
+    // Номера sherpa-onnx произвольны (бывает 0 и 8): нумеруем по порядку появления в записи.
+    let mut order: Vec<u32> = Vec::new();
+    for seg in &mut transcript.segments {
+        if let Some(raw) = seg.speaker {
+            let n = order.iter().position(|&o| o == raw).unwrap_or_else(|| {
+                order.push(raw);
+                order.len() - 1
+            });
+            seg.speaker = Some(n as u32);
+        }
     }
-    let mut seen: Vec<u32> = turns.iter().map(|t| t.speaker).collect();
-    seen.sort_unstable();
-    seen.dedup();
-    seen.len() as u32
+    order.len() as u32
+}
+
+/// Говорящие, которых слышно совсем мало, — обычно шум или кашель, принятые за человека.
+/// Их реплики убираем, чтобы в записи с одним лектором не появлялось девять «участников».
+fn drop_noise_speakers(turns: &[SpeakerTurn]) -> Vec<SpeakerTurn> {
+    let mut total: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+    for t in turns {
+        *total.entry(t.speaker).or_default() += t.end_ms.saturating_sub(t.start_ms);
+    }
+    let all: u64 = total.values().sum();
+    let floor = (all / 20).max(NOISE_MIN_MS); // 5% всей речи, но не меньше NOISE_MIN_MS
+    turns.iter().filter(|t| total[&t.speaker] >= floor).copied().collect()
+}
+
+/// Делит сегмент на части по сменам говорящего. Без смены возвращает сегмент с одним говорящим.
+fn split_segment(seg: Segment, turns: &[SpeakerTurn]) -> Vec<Segment> {
+    let single = |seg: Segment| {
+        let speaker = assign_speakers(std::slice::from_ref(&seg), turns)[0];
+        vec![Segment { speaker, ..seg }]
+    };
+
+    // Реплики внутри сегмента по порядку; наложение отдаём той, что началась раньше.
+    let mut clipped: Vec<(u64, u64, u32)> = turns
+        .iter()
+        .filter(|t| overlap_ms(seg.start_ms, seg.end_ms, t.start_ms, t.end_ms) > 0)
+        .map(|t| (t.start_ms.max(seg.start_ms), t.end_ms.min(seg.end_ms), t.speaker))
+        .collect();
+    clipped.sort_by_key(|c| (c.0, c.1));
+    let mut pieces: Vec<(u64, u64, u32)> = Vec::new();
+    for (start, end, speaker) in clipped {
+        match pieces.last_mut() {
+            Some(last) if last.2 == speaker && start <= last.1 + MERGE_GAP_MS => last.1 = last.1.max(end),
+            Some(last) => {
+                let start = start.max(last.1);
+                if end > start {
+                    pieces.push((start, end, speaker));
+                }
+            }
+            None => pieces.push((start, end, speaker)),
+        }
+    }
+    // Короткие вставки выбрасываем (их время достанется соседям), затем склеиваем одинаковых соседей.
+    pieces.retain(|p| p.1 - p.0 >= MIN_PIECE_MS);
+    let mut merged: Vec<(u64, u64, u32)> = Vec::new();
+    for p in pieces {
+        match merged.last_mut() {
+            Some(last) if last.2 == p.2 => last.1 = p.1,
+            _ => merged.push(p),
+        }
+    }
+    if merged.len() < 2 || !seg.text.contains(char::is_whitespace) {
+        return single(seg);
+    }
+
+    // Границы частей: середина паузы между репликами; крайние совпадают с границами сегмента.
+    let total = (seg.end_ms - seg.start_ms).max(1);
+    let mut cuts: Vec<u64> = merged.windows(2).map(|w| (w[0].1 + w[1].0) / 2).collect();
+    cuts.dedup();
+    let mut bounds = vec![seg.start_ms];
+    bounds.extend(cuts);
+    bounds.push(seg.end_ms);
+
+    // Текст делится пропорционально времени, по границе слова.
+    let chars: Vec<char> = seg.text.chars().collect();
+    let mut text_cuts = vec![0usize];
+    for b in &bounds[1..bounds.len() - 1] {
+        let ideal = ((b - seg.start_ms) as f64 / total as f64 * chars.len() as f64).round() as usize;
+        let at = nearest_space(&chars, ideal.clamp(1, chars.len().saturating_sub(1)));
+        text_cuts.push(at.max(*text_cuts.last().unwrap()));
+    }
+    text_cuts.push(chars.len());
+
+    let mut out = Vec::new();
+    for (i, piece) in merged.iter().enumerate() {
+        let text: String = chars[text_cuts[i]..text_cuts[i + 1]].iter().collect::<String>().trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        out.push(Segment { start_ms: bounds[i], end_ms: bounds[i + 1], text, speaker: Some(piece.2) });
+    }
+    if out.is_empty() { single(seg) } else { out }
+}
+
+/// Ближайший к `idx` пробел (индекс первого символа после него); без пробелов — `idx`.
+fn nearest_space(chars: &[char], idx: usize) -> usize {
+    (0..chars.len())
+        .filter(|&i| i > 0 && chars[i - 1].is_whitespace() && !chars[i].is_whitespace())
+        .min_by_key(|&i| i.abs_diff(idx))
+        .unwrap_or(idx)
 }
 
 fn overlap_ms(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> u64 {
@@ -285,7 +390,50 @@ mod tests {
         let turns = [turn(0, 3000, 4), turn(3000, 6500, 2)];
         assert_eq!(apply_speakers(&mut t, &turns), 2);
         let got: Vec<_> = t.segments.iter().map(|s| s.speaker).collect();
-        assert_eq!(got, vec![Some(4), Some(2), None]);
+        assert_eq!(got, vec![Some(0), Some(1), None]);
+    }
+
+    #[test]
+    fn segment_with_two_speakers_is_split_at_the_turn() {
+        let mut t = Transcript {
+            language: None,
+            segments: vec![Segment { start_ms: 0, end_ms: 10_000, text: "раз два три четыре пять шесть семь восемь девять десять".into(), speaker: None }],
+        };
+        let turns = [turn(0, 4900, 0), turn(5100, 10_000, 1)];
+        assert_eq!(apply_speakers(&mut t, &turns), 2);
+        assert_eq!(t.segments.len(), 2);
+        assert_eq!((t.segments[0].speaker, t.segments[1].speaker), (Some(0), Some(1)));
+        assert_eq!((t.segments[0].start_ms, t.segments[0].end_ms), (0, 5000));
+        assert_eq!((t.segments[1].start_ms, t.segments[1].end_ms), (5000, 10_000));
+        let joined = format!("{} {}", t.segments[0].text, t.segments[1].text);
+        assert_eq!(joined, "раз два три четыре пять шесть семь восемь девять десять");
+        assert!(t.segments[0].text.starts_with("раз") && t.segments[1].text.ends_with("десять"));
+    }
+
+    #[test]
+    fn noise_speakers_are_dropped() {
+        let mut t = Transcript {
+            language: None,
+            segments: vec![seg(0, 20_000), seg(20_000, 40_000), seg(40_000, 41_500)],
+        };
+        // Говорящий 0 — основной, 1 слышно 1,5 с (шум), 2 слышно 18 с.
+        let turns = [turn(0, 20_000, 0), turn(20_000, 38_000, 2), turn(40_000, 41_500, 1)];
+        assert_eq!(apply_speakers(&mut t, &turns), 2);
+        let got: Vec<_> = t.segments.iter().map(|s| s.speaker).collect();
+        assert_eq!(got, vec![Some(0), Some(1), None]);
+    }
+
+    #[test]
+    fn short_interjection_does_not_split_a_segment() {
+        let mut t = Transcript {
+            language: None,
+            segments: vec![Segment { start_ms: 0, end_ms: 10_000, text: "один длинный рассказ про что-то важное".into(), speaker: None }],
+        };
+        // Реплика другого говорящего 0,5 с: «угу».
+        let turns = [turn(0, 4000, 0), turn(4000, 4500, 1), turn(4500, 10_000, 0)];
+        apply_speakers(&mut t, &turns);
+        assert_eq!(t.segments.len(), 1);
+        assert_eq!(t.segments[0].speaker, Some(0));
     }
 
     #[test]

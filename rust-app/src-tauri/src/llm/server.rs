@@ -146,6 +146,12 @@ pub fn server_args(cfg: &ServerConfig, port: u16, build: Build) -> Vec<String> {
         // ответ), для вопросов по записи рассуждения не нужны.
         "--reasoning".into(),
         "off".into(),
+        // Один слот: запросы идут по одному. По умолчанию llama-server берёт четыре слота,
+        // `--fit` оставляет под их кэш место в видеопамяти, и часть слоёв модели 12B уходит
+        // на процессор: разбор промпта в 10 раз медленнее (замер 2026-10-26: 98 с против 10 с
+        // на 7,6 тыс. токенов, RTX 5060 Ti 8 ГБ).
+        "-np".into(),
+        "1".into(),
     ];
     // На CUDA слои выгружаются автоматически по свободной видеопамяти (`--fit`): с `-ngl 999`
     // модель 12B на 8 ГБ не помещалась и работала в десятки раз медленнее.
@@ -444,6 +450,7 @@ mod tests {
         let joined = server_args(&cfg, 5555, Build::Cpu).join(" ");
         assert!(joined.contains("--host 127.0.0.1 --port 5555"));
         assert!(joined.contains("-m m.gguf") && joined.contains("-c 8192"));
+        assert!(joined.contains("-np 1"), "один слот, иначе слои модели уходят на процессор");
         assert!(joined.contains("-ngl 0"));
         let cuda = server_args(&cfg, 1, Build::Cuda).join(" ");
         assert!(!cuda.contains("-ngl"), "для CUDA слои подбираются автоматически");

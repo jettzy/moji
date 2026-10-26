@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -12,6 +13,8 @@ use serde::Serialize;
 
 use crate::audio::{self, AudioError};
 use crate::llm::answer::{self, Answer, format_time};
+use crate::provision;
+use crate::llm::general;
 use crate::llm::client::{ChatClient, DEFAULT_RETRIES, REQUEST_TIMEOUT};
 use crate::llm::models::resolve;
 use crate::llm::server::{LlamaServer, READY_TIMEOUT, ServerConfig};
@@ -21,12 +24,14 @@ use crate::search::embed::{Embedder, EmbeddingIndex, cache_dir};
 use crate::search::index::{Hit, SearchIndex};
 use crate::settings::Settings;
 use crate::storage::{Meta, Status, Storage, StorageError};
-use crate::transcribe::whisper::{Device, DeviceMode, Transcript};
+use crate::transcribe::whisper::{Device, DeviceMode, Segment, Transcript};
 
 /// Сколько найденных отрезков передаётся в ответ.
 const ASK_HITS: usize = 5;
 /// Контекст модели: хватает на несколько отрезков и вопрос.
-const LLM_CTX: u32 = 8192;
+/// Контекст сервера. 16 тыс. токенов вмещают расшифровку примерно на час речи целиком
+/// (`llm::general::CHUNK_CHARS`); с одним слотом это не замедляет работу.
+const LLM_CTX: u32 = 16_384;
 const CLIP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Сколько ждать остановки воркера при закрытии окна.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
@@ -91,6 +96,45 @@ pub struct AskResult {
     pub hits: Vec<Hit>,
     /// Устройство, на котором работает языковая модель (если она запускалась).
     pub llm_device: Option<Device>,
+    /// Ответ на общий вопрос по всей записи: отрезки в нём — основные моменты.
+    pub general: bool,
+}
+
+
+/// Что показать на экране первого запуска.
+#[derive(Debug, Serialize)]
+pub struct SetupStatus {
+    pub components: Vec<provision::Component>,
+    /// ffmpeg найден (без него нельзя читать звук; в установщик он войдёт на этапе J).
+    pub ffmpeg_found: bool,
+    pub llm_options: Vec<LlmOptionDto>,
+    pub installing: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LlmOptionDto {
+    pub choice: crate::llm::models::LlmChoice,
+    pub title: String,
+    pub description: String,
+    pub size: u64,
+    pub available: bool,
+}
+
+/// Событие скачивания для интерфейса.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetupEvent {
+    pub id: String,
+    /// `start`, `progress`, `done`, `error`, `cancelled`.
+    pub state: &'static str,
+    pub done: u64,
+    pub total: u64,
+    pub error: Option<String>,
+}
+
+impl SetupEvent {
+    fn new(id: &str, state: &'static str, done: u64, total: u64, error: Option<String>) -> Self {
+        Self { id: id.to_string(), state, done, total, error }
+    }
 }
 
 /// Запущенный llama-server и то, с чем он запущен: смена модели или устройства его перезапускает.
@@ -108,6 +152,9 @@ struct Inner {
     ollama_dir: Option<PathBuf>,
     llm: Mutex<Option<Llm>>,
     embedder: Mutex<Option<Embedder>>,
+    /// Идёт скачивание компонентов (экран первого запуска).
+    setup_busy: AtomicBool,
+    setup_cancel: AtomicBool,
 }
 
 /// Общее состояние приложения. Копия дёшева: внутри `Arc`.
@@ -154,6 +201,8 @@ impl Service {
             ollama_dir,
             llm: Mutex::new(None),
             embedder: Mutex::new(None),
+            setup_busy: AtomicBool::new(false),
+            setup_cancel: AtomicBool::new(false),
         })))
     }
 
@@ -218,6 +267,27 @@ impl Service {
         Ok(())
     }
 
+    /// Обрабатывает запись заново с текущими настройками: после ошибки или прерывания,
+    /// а для готовой — чтобы, например, определить говорящих. Исходный файл должен быть на месте.
+    pub fn retry(&self, id: &str) -> Result<(), ServiceError> {
+        let st = &self.0.storage;
+        let mut meta = st.read_meta(id)?;
+        if matches!(meta.status, Status::Queued | Status::Processing) {
+            return Err(msg("Запись уже в очереди."));
+        }
+        if crate::queue::pipeline::find_source(&st.record_dir(id)?).is_none() {
+            return Err(msg("Исходный файл записи не найден, добавьте её заново."));
+        }
+        let settings = lock(&self.0.settings).clone();
+        meta.model = settings.whisper_model;
+        meta.language = settings.language;
+        meta.error = None;
+        st.write_meta(&meta)?;
+        lock(&self.0.queue).enqueue(id)?;
+        tracing::info!(id, "запись поставлена на повторную обработку");
+        Ok(())
+    }
+
     pub fn cancel(&self, id: &str) -> Result<(), ServiceError> {
         self.0.storage.read_meta(id)?;
         lock(&self.0.queue).cancel(id)?;
@@ -230,6 +300,12 @@ impl Service {
     }
 
     // ---- текст ----
+
+    /// Исходный файл записи (для плеера).
+    pub fn audio_path(&self, id: &str) -> Result<PathBuf, ServiceError> {
+        let dir = self.0.storage.record_dir(id)?;
+        crate::queue::pipeline::find_source(&dir).ok_or_else(|| msg("Звук записи не найден."))
+    }
 
     pub fn transcript_txt(&self, id: &str) -> Result<String, ServiceError> {
         let meta = self.0.storage.read_meta(id)?;
@@ -292,6 +368,98 @@ impl Service {
         Ok(new)
     }
 
+
+    // ---- первый запуск ----
+
+    pub fn setup_status(&self) -> SetupStatus {
+        let settings = lock(&self.0.settings).clone();
+        let ctx = provision::Context {
+            storage: &self.0.storage,
+            settings: &settings,
+            ollama_dir: self.0.ollama_dir.as_deref(),
+        };
+        SetupStatus {
+            components: provision::components(&ctx),
+            ffmpeg_found: self.0.ffmpeg.is_some(),
+            llm_options: provision::llm_options(&ctx)
+                .into_iter()
+                .map(|o| LlmOptionDto {
+                    choice: o.choice,
+                    title: o.title,
+                    description: o.description,
+                    size: o.size,
+                    available: o.available,
+                })
+                .collect(),
+            installing: self.0.setup_busy.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Скачивает выбранные компоненты по очереди. Уже установленные пропускаются.
+    /// Остановка по первой ошибке, остальные можно запустить снова: скачивание докачивается.
+    pub fn setup_install(
+        &self,
+        ids: &[String],
+        on_event: &mut dyn FnMut(SetupEvent),
+    ) -> Result<(), ServiceError> {
+        if self.0.setup_busy.swap(true, Ordering::SeqCst) {
+            return Err(msg("Скачивание уже идёт."));
+        }
+        self.0.setup_cancel.store(false, Ordering::SeqCst);
+        let result = self.setup_install_inner(ids, on_event);
+        self.0.setup_busy.store(false, Ordering::SeqCst);
+        result
+    }
+
+    fn setup_install_inner(
+        &self,
+        ids: &[String],
+        on_event: &mut dyn FnMut(SetupEvent),
+    ) -> Result<(), ServiceError> {
+        let settings = lock(&self.0.settings).clone();
+        let ctx = provision::Context {
+            storage: &self.0.storage,
+            settings: &settings,
+            ollama_dir: self.0.ollama_dir.as_deref(),
+        };
+        // Порядок задаём мы, а не интерфейс: сначала нужное для расшифровки.
+        for id in provision::ORDER.iter().filter(|o| ids.iter().any(|i| i == *o)) {
+            let comp = provision::components(&ctx).into_iter().find(|c| c.id == *id);
+            if comp.as_ref().is_none_or(|c| c.installed) {
+                on_event(SetupEvent::new(id, "done", 0, 0, None));
+                continue;
+            }
+            let total = comp.map_or(0, |c| c.size);
+            on_event(SetupEvent::new(id, "start", 0, total, None));
+            let started = std::time::Instant::now();
+            let mut last = 0u64;
+            let result = provision::install_component(id, &ctx, &self.0.setup_cancel, &mut |done, t| {
+                last = done;
+                on_event(SetupEvent::new(id, "progress", done, if t > 0 { t } else { total }, None));
+            });
+            match result {
+                Ok(()) => {
+                    tracing::info!(component = id, secs = started.elapsed().as_secs(), "компонент установлен");
+                    on_event(SetupEvent::new(id, "done", last, total, None));
+                }
+                Err(e) if self.0.setup_cancel.load(Ordering::SeqCst) => {
+                    tracing::info!(component = id, "скачивание отменено: {e}");
+                    on_event(SetupEvent::new(id, "cancelled", last, total, None));
+                    return Ok(());
+                }
+                Err(e) => {
+                    tracing::warn!(component = id, "не удалось установить: {e}");
+                    on_event(SetupEvent::new(id, "error", last, total, Some(e)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn setup_cancel(&self) {
+        self.0.setup_cancel.store(true, Ordering::SeqCst);
+    }
+
     // ---- вопросы ----
 
     /// Отвечает на вопрос по записи: гибридный поиск, затем языковая модель.
@@ -308,35 +476,10 @@ impl Service {
         let transcript = self.0.storage.read_transcript(id)?;
         let record_dir = self.0.storage.record_dir(id)?;
 
-        let mut index = SearchIndex::new(transcript.segments);
-        let mut embedder = lock(&self.0.embedder);
-        if embedder.is_none() {
-            match Embedder::new(&cache_dir(&self.0.storage.models_dir())) {
-                Ok(e) => *embedder = Some(e),
-                Err(e) => tracing::warn!("смысловой поиск недоступен, ищем по словам: {e}"),
-            }
-        }
-        let stored = EmbeddingIndex::load(&record_dir).ok().flatten();
-        let built = match (stored, embedder.as_mut()) {
-            (Some(i), _) => Some(i),
-            (None, Some(e)) => index.build_embeddings(e).ok().inspect(|i| {
-                if let Err(err) = i.save(&record_dir) {
-                    tracing::warn!("индекс эмбеддингов не сохранён: {err}");
-                }
-            }),
-            (None, None) => None,
-        };
-        index = index.with_embeddings(built);
-
-        let hits = index.search(question, ASK_HITS, embedder.as_mut(), &HashMap::new());
-        drop(embedder);
-        if hits.is_empty() {
-            return Ok(AskResult {
-                answer: answer::answer(question, &hits, None),
-                hits,
-                llm_device: None,
-            });
-        }
+        let segments = transcript.segments;
+        // Общий вопрос («О чём запись?») по фразам не найти: ему нужна вся расшифровка.
+        let general = general::is_general(question);
+        let hits = if general { Vec::new() } else { self.search_hits(id, &record_dir, &segments, question) };
 
         let (client, llm_device, llm_error) = match self.ensure_llm() {
             Ok((url, device)) => {
@@ -344,11 +487,74 @@ impl Service {
             }
             Err(e) => (None, None, Some(e)),
         };
+
+        if hits.is_empty() {
+            // Ничего не нашли по словам или вопрос общий: читаем запись целиком.
+            return Ok(self.ask_whole(question, &segments, client.as_ref(), llm_device, llm_error));
+        }
         let mut answer = answer::answer(question, &hits, client.as_ref());
         if answer.llm_error.is_none() {
             answer.llm_error = llm_error;
         }
-        Ok(AskResult { answer, hits, llm_device })
+        Ok(AskResult { answer, hits, llm_device, general: false })
+    }
+
+    /// Гибридный поиск по записи (эмбеддинги строятся при первом вопросе и сохраняются).
+    fn search_hits(&self, _id: &str, record_dir: &Path, segments: &[Segment], question: &str) -> Vec<Hit> {
+        let mut index = SearchIndex::new(segments.to_vec());
+        let mut embedder = lock(&self.0.embedder);
+        if embedder.is_none() {
+            match Embedder::new(&cache_dir(&self.0.storage.models_dir())) {
+                Ok(e) => *embedder = Some(e),
+                Err(e) => tracing::warn!("смысловой поиск недоступен, ищем по словам: {e}"),
+            }
+        }
+        let stored = EmbeddingIndex::load(record_dir).ok().flatten();
+        let built = match (stored, embedder.as_mut()) {
+            (Some(i), _) => Some(i),
+            (None, Some(e)) => index.build_embeddings(e).ok().inspect(|i| {
+                if let Err(err) = i.save(record_dir) {
+                    tracing::warn!("индекс эмбеддингов не сохранён: {err}");
+                }
+            }),
+            (None, None) => None,
+        };
+        index = index.with_embeddings(built);
+        index.search(question, ASK_HITS, embedder.as_mut(), &HashMap::new())
+    }
+
+    /// Ответ по всей расшифровке. Без модели или при её сбое показывается план записи.
+    fn ask_whole(
+        &self,
+        question: &str,
+        segments: &[Segment],
+        client: Option<&ChatClient>,
+        llm_device: Option<Device>,
+        llm_error: Option<String>,
+    ) -> AskResult {
+        let mut error = llm_error;
+        if let Some(client) = client {
+            match general::answer_general(question, segments, client) {
+                Ok(text) if !text.trim().is_empty() => {
+                    let (text, hits) = general::parse_answer(&text, segments);
+                    let answer = Answer { text, source: answer::Source::Llm, llm_error: None };
+                    return AskResult { answer, hits, llm_device, general: true };
+                }
+                Ok(_) => error = Some("языковая модель вернула пустой ответ".to_string()),
+                Err(e) => error = Some(e.to_string()),
+            }
+        }
+        let (text, hits) = general::outline(segments);
+        let note = error.unwrap_or_default();
+        let note = if note.is_empty() { None } else { Some(note) };
+        let text = if hits.is_empty() { text } else { format!("Ответить по всей записи без языковой модели нельзя. Вот отрывки из разных мест записи:
+{text}") };
+        AskResult {
+            answer: Answer { text, source: answer::Source::Extractive, llm_error: note },
+            hits,
+            llm_device,
+            general: true,
+        }
     }
 
     /// Запускает llama-server, если он ещё не запущен с текущими настройками.
@@ -504,6 +710,34 @@ mod tests {
         let p = dir.0.join(name);
         std::fs::write(&p, b"audio").unwrap();
         p
+    }
+
+    #[test]
+    fn retry_reprocesses_with_current_settings() {
+        let dir = TempDir::new("retry");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let file = input_file(&dir, "a.m4a");
+        let meta = svc.upload(&file).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+
+        let mut s = svc.get_settings();
+        s.whisper_model = "medium".into();
+        svc.set_settings(s).unwrap();
+        svc.retry(&meta.id).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        assert_eq!(svc.get(&meta.id).unwrap().meta.model, "medium");
+    }
+
+    #[test]
+    fn retry_refuses_missing_source_and_unknown_record() {
+        let dir = TempDir::new("retry-bad");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let file = input_file(&dir, "a.m4a");
+        let meta = svc.upload(&file).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        std::fs::remove_file(svc.storage().source_path(&meta.id, "m4a").unwrap()).unwrap();
+        assert!(svc.retry(&meta.id).unwrap_err().to_string().contains("Исходный файл"));
+        assert!(svc.retry("нет-такой").is_err());
     }
 
     #[test]

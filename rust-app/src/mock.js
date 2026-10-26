@@ -1,0 +1,239 @@
+// Заглушка бэкенда для просмотра интерфейса в браузере (без Tauri). Данные вымышленные.
+
+const now = Math.floor(Date.now() / 1000);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const SEGMENTS = [
+  [0, 6200, 0, "Коллеги, начинаем. Сегодня у нас три вопроса: сроки релиза, бюджет на тестирование и план на следующий квартал."],
+  [6200, 14800, 1, "По срокам: бэкенд готов, остались интеграция с платёжным шлюзом и финальная проверка на стенде. Рассчитываем закончить к четвергу."],
+  [14800, 21000, 0, "Хорошо. А что с мобильным клиентом? Он не блокирует релиз?"],
+  [21000, 33500, 2, "Не блокирует. Мы выпустим его на неделю позже, чтобы успеть исправить две критичные ошибки, которые нашли тестировщики."],
+  [33500, 41200, 1, "Я бы не откладывал. Если выпустим вместе, у пользователей будет единая версия, и поддержке будет проще."],
+  [41200, 52800, 2, "Понимаю, но риск слишком большой. Одна из ошибок ломает вход по биометрии на старых телефонах, таких устройств почти пятая часть."],
+  [52800, 60400, 0, "Давайте так: веб выпускаем в четверг, мобильный через неделю, и предупреждаем пользователей заранее."],
+  [60400, 71000, 0, "Теперь бюджет. На тестирование просим дополнительно триста тысяч, из них половина уйдёт на устройства для лаборатории."],
+  [71000, 80500, 1, "Согласен с суммой. Предлагаю закупить устройства сразу, пока нет скидочного периода у поставщика."],
+  [80500, 90000, 0, "Решено. Записываю: закупка до конца месяца, ответственный — Игорь. Переходим к плану на квартал."],
+];
+
+const records = [
+  { id: "r1", name: "Планёрка по релизу.m4a", status: "processing", created_at: now - 120, model: "small", language: "ru", duration_sec: 1840 },
+  { id: "r2", name: "Интервью с заказчиком.wav", status: "queued", created_at: now - 90, model: "small", language: "ru", duration_sec: 3125 },
+  { id: "r3", name: "Совещание по релизу.mp3", status: "done", created_at: now - 3600 * 5, model: "small", language: "ru", duration_sec: 90.5, speakers: 3 },
+  { id: "r4", name: "Лекция. Основы акустики.m4a", status: "done", created_at: now - 86400 * 2, model: "medium", language: "ru", duration_sec: 2710, speakers: null },
+  { id: "r5", name: "Звонок поддержки 14.10.ogg", status: "error", created_at: now - 86400 * 9, model: "small", language: "ru", duration_sec: null, error: "Не удалось прочитать звук: файл повреждён или обрезан." },
+  { id: "r6", name: "Заметка в дороге.m4a", status: "interrupted", created_at: now - 86400 * 12, model: "small", language: "ru", duration_sec: 412 },
+].map((m) => ({ schema: 2, error: null, speakers: null, ...m }));
+
+let settings = {
+  whisper_model: "small",
+  language: "ru",
+  device: "auto",
+  diarize: true,
+  speakers: null,
+  diarize_threshold: 0.85,
+  llm: { catalog: "gemma-4-12b" },
+};
+
+const listeners = { state: new Set(), progress: new Set(), setup: new Set() };
+export function listen(name, fn) {
+  listeners[name].add(fn);
+  return () => listeners[name].delete(fn);
+}
+const emit = (name, payload) => listeners[name].forEach((fn) => fn(payload));
+
+
+// ---- первый запуск: компоненты и имитация скачивания ----
+const MB = 1_000_000;
+const components = [
+  { id: "whisper", title: "Распознавание речи, Whisper small", description: "Превращает звук в текст. Без неё расшифровка не работает.", size: 488 * MB, installed: false, required: true, measurable: true },
+  { id: "diarize", title: "Определение говорящих", description: "Подписывает реплики по участникам разговора.", size: 34 * MB, installed: false, required: false, measurable: true },
+  { id: "search", title: "Смысловой поиск", description: "Находит в записи фразы по смыслу, а не только по точным словам.", size: 240 * MB, installed: false, required: false, measurable: false },
+  { id: "llama", title: "Движок языковой модели", description: "Запускает модель, которая пишет ответы. Видеокарта NVIDIA ускорит ответы.", size: 588 * MB, installed: false, required: false, measurable: true },
+  { id: "llm", title: "Языковая модель, Gemma 4 12B", description: "Пишет ответы на вопросы по записи. Без неё ответы собираются из найденных фраз.", size: 6716 * MB, installed: false, required: false, measurable: true },
+];
+const llmOptions = [
+  { choice: { ollama: "gemma4:12b" }, title: "gemma4:12b (из Ollama)", description: "Уже скачана на этом компьютере.", size: 8100 * MB, available: true },
+  { choice: { catalog: "gemma-4-12b" }, title: "Gemma 4 12B", description: "Рекомендуется.", size: 6716 * MB, available: false },
+  { choice: { catalog: "gemma-4-e4b" }, title: "Gemma 4 E4B", description: "Лёгкая и быстрая.", size: 4216 * MB, available: false },
+];
+let installing = false;
+let cancelSetup = false;
+
+function llmComponent() {
+  const picked = llmOptions.find((o) => JSON.stringify(o.choice) === JSON.stringify(settings.llm)) ?? llmOptions[1];
+  const c = components.find((x) => x.id === "llm");
+  c.title = `Языковая модель, ${picked.title}`;
+  c.size = picked.available ? 0 : picked.size;
+  c.installed = picked.available || c.installed;
+}
+
+async function mockInstall(ids) {
+  installing = true;
+  cancelSetup = false;
+  for (const c of components.filter((x) => ids.includes(x.id))) {
+    if (c.installed) continue;
+    const total = c.size;
+    emit("setup", { id: c.id, state: "start", done: 0, total, error: null });
+    for (let done = 0; done < total; done += Math.max(total / 60, 1)) {
+      await wait(c.measurable ? 90 : 60);
+      if (cancelSetup) {
+        emit("setup", { id: c.id, state: "cancelled", done, total, error: null });
+        installing = false;
+        return;
+      }
+      emit("setup", { id: c.id, state: "progress", done: c.measurable ? done : 0, total: c.measurable ? total : 0, error: null });
+    }
+    c.installed = true;
+    emit("setup", { id: c.id, state: "done", done: total, total, error: null });
+  }
+  installing = false;
+}
+
+// Ход обработки первой записи: этапы идут по очереди, после конца запись «готова».
+const STAGES = ["decoding", "transcribing", "diarizing", "saving"];
+let tick = 0;
+setInterval(() => {
+  const r = records.find((x) => x.id === "r1");
+  if (!r || r.status !== "processing") return;
+  tick += 1;
+  const total = 160;
+  const pos = Math.min(tick / total, 0.999);
+  const stage = pos < 0.04 ? 0 : pos < 0.8 ? 1 : pos < 0.95 ? 2 : 3;
+  const bounds = [[0, 0.04], [0.04, 0.8], [0.8, 0.95], [0.95, 1]][stage];
+  const percent = Math.round(((pos - bounds[0]) / (bounds[1] - bounds[0])) * 100);
+  emit("progress", { id: "r1", stage: STAGES[stage], percent, device: "gpu" });
+  if (tick >= total) {
+    r.status = "done";
+    r.speakers = 2;
+    emit("state", { id: "r1", status: "done", error: null });
+    const q = records.find((x) => x.id === "r2");
+    q.status = "processing";
+    emit("state", { id: "r2", status: "processing", error: null });
+    tick = 0;
+  }
+}, 250);
+
+const find = (id) => {
+  const r = records.find((x) => x.id === id);
+  if (!r) throw "Запись не найдена.";
+  return r;
+};
+
+const handlers = {
+  async list() {
+    await wait(120);
+    return [...records].sort((a, b) => b.created_at - a.created_at);
+  },
+  async get({ id }) {
+    await wait(120);
+    const meta = find(id);
+    if (meta.status !== "done") return { meta, transcript: null };
+    const withSpeakers = id === "r3" || id === "r1";
+    const segments = (withSpeakers ? SEGMENTS : SEGMENTS.slice(0, 6)).map(
+      ([start_ms, end_ms, speaker, text]) =>
+        withSpeakers ? { start_ms, end_ms, speaker, text } : { start_ms, end_ms, text },
+    );
+    return { meta, transcript: { language: "ru", segments } };
+  },
+  async upload({ path }) {
+    await wait(200);
+    const meta = {
+      schema: 2,
+      id: "n" + Date.now(),
+      name: String(path).split(/[\\/]/).pop(),
+      status: "queued",
+      created_at: Math.floor(Date.now() / 1000),
+      model: settings.whisper_model,
+      language: settings.language,
+      duration_sec: null,
+      error: null,
+      speakers: null,
+    };
+    records.unshift(meta);
+    return meta;
+  },
+  async delete({ id }) {
+    records.splice(records.indexOf(find(id)), 1);
+  },
+  async retry({ id }) {
+    const r = find(id);
+    r.status = "queued";
+    r.error = null;
+    emit("state", { id, status: "queued", error: null });
+    await wait(1500);
+    r.status = "done";
+    emit("state", { id, status: "done", error: null });
+  },
+  async cancel({ id }) {
+    find(id).status = "interrupted";
+    emit("state", { id, status: "interrupted", error: null });
+  },
+  async ask({ id, question }) {
+    await wait(1100);
+    find(id);
+    if (/деньг|бюджет|стоим|сумм|трист/i.test(question)) {
+      return {
+        text: "На тестирование просят дополнительно 300 тысяч рублей, половина уйдёт на устройства для лаборатории. Закупку решили сделать до конца месяца, ответственный — Игорь.",
+        source: "llm",
+        llm_error: null,
+        llm_device: "gpu",
+        hits: [
+          { start_ms: 60400, end_ms: 71000, text: SEGMENTS[7][3], score: 0.82, speaker: 0 },
+          { start_ms: 80500, end_ms: 90000, text: SEGMENTS[9][3], score: 0.61, speaker: 0 },
+        ],
+      };
+    }
+    if (/о чём|о чем|кратко|итог|решени|перескаж/i.test(question)) {
+      return {
+        text: "В записи обсуждали релиз и бюджет на тестирование.\n\n• Бэкенд готов, веб выпускают в четверг.\n• Мобильный клиент выйдет на неделю позже из-за двух критичных ошибок.\n• На тестирование просят ещё 300 тысяч, устройства закупят до конца месяца.",
+        source: "llm", llm_error: null, llm_device: "gpu", general: true,
+        hits: [
+          { start_ms: 6200, end_ms: 14800, text: "Сроки: веб в четверг", score: 1, speaker: 1 },
+          { start_ms: 21000, end_ms: 33500, text: "Мобильный клиент задерживается", score: 1, speaker: 2 },
+          { start_ms: 60400, end_ms: 71000, text: "Бюджет на тестирование", score: 1, speaker: 0 },
+        ],
+      };
+    }
+    return {
+      text: "В записи нашлось несколько подходящих фраз. Выше всего оценён фрагмент про сроки: веб выпускают в четверг, мобильный клиент — через неделю.",
+      source: "extractive",
+      llm_error: "Языковая модель не запущена: ответ собран из найденных фраз.",
+      llm_device: null,
+      hits: [
+        { start_ms: 52800, end_ms: 60400, text: SEGMENTS[6][3], score: 0.74, speaker: 0 },
+        { start_ms: 6200, end_ms: 14800, text: SEGMENTS[1][3], score: 0.58, speaker: 1 },
+      ],
+    };
+  },
+  async clip({ id, startMs }) {
+    await wait(500);
+    return `C:\\Users\\user\\AppData\\Local\\transcribe\\data\\${id}\\clip-${startMs}.mp3`;
+  },
+  async transcript_txt() {
+    return SEGMENTS.map(([, , sp, t]) => `[${sp + 1}] ${t}`).join("\n");
+  },
+  async setup_status() {
+    llmComponent();
+    return { components: structuredClone(components), ffmpeg_found: true, llm_options: structuredClone(llmOptions), installing };
+  },
+  async setup_install({ ids }) {
+    await mockInstall(ids);
+  },
+  async setup_cancel() {
+    cancelSetup = true;
+  },
+  async get_settings() {
+    return structuredClone(settings);
+  },
+  async set_settings({ settings: next }) {
+    settings = structuredClone(next);
+    return structuredClone(settings);
+  },
+};
+
+export async function invoke(cmd, args = {}) {
+  const fn = handlers[cmd];
+  if (!fn) throw `Команда ${cmd} не поддержана заглушкой.`;
+  return fn(args);
+}

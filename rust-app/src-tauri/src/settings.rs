@@ -38,7 +38,8 @@ impl Default for Settings {
             whisper_model: "small".to_string(),
             language: Some("ru".to_string()),
             device: DeviceMode::Auto,
-            diarize: DiarizeSettings::default().enabled,
+            // Включена: без неё в диалоге нет разделения по участникам (качество подтверждено в E5).
+            diarize: true,
             speakers: None,
             diarize_threshold: DiarizeSettings::default().threshold,
             llm: LlmChoice::default(),

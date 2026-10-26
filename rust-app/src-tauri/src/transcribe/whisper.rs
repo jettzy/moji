@@ -188,7 +188,11 @@ impl Transcriber {
             params.set_progress_callback_safe(move |percent| cb(Progress { percent, device }));
         }
         if let Some(flag) = opts.cancel.clone() {
-            params.set_abort_callback_safe(move || flag.load(Ordering::Relaxed));
+            // whisper-rs 0.16.0: переходник abort-колбэка читает указатель как `F`, а лежит там
+            // `Box<dyn FnMut>`. Поэтому в качестве `F` передаём сам `Box<dyn FnMut>`: с обычным
+            // замыканием колбэк читал мусор и прерывал расшифровку ошибкой «failed to encode».
+            let abort: Box<dyn FnMut() -> bool> = Box::new(move || flag.load(Ordering::Relaxed));
+            params.set_abort_callback_safe::<_, Box<dyn FnMut() -> bool>>(abort);
         }
 
         let run = state.full(params, samples);
@@ -342,6 +346,8 @@ mod tests {
                 &samples,
                 RunOptions {
                     on_progress: Some(Box::new(move |p| seen2.set(Some(p)))),
+                    // Колбэк отмены установлен, но не срабатывает: так работает приложение.
+                    cancel: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
                     ..Default::default()
                 },
             )

@@ -31,7 +31,7 @@ pub struct LlmModel {
 pub const GEMMA_12B: LlmModel = LlmModel {
     id: "gemma-4-12b",
     title: "Gemma 4 12B",
-    description: "Рекомендуется. Лучшие ответы по-русски. Нужно около 8 ГБ видеопамяти или 12 ГБ оперативной памяти.",
+    description: "Лучшие ответы по-русски. Нужно около 8 ГБ видеопамяти или 12 ГБ оперативной памяти.",
     file_name: "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
     url: "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/main/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
     size: 6_716_356_800,
@@ -42,15 +42,15 @@ pub const GEMMA_12B: LlmModel = LlmModel {
 pub const GEMMA_E4B: LlmModel = LlmModel {
     id: "gemma-4-e4b",
     title: "Gemma 4 E4B",
-    description: "Лёгкая и быстрая. Подходит для слабых компьютеров, ответы проще, чем у 12B.",
+    description: "Лёгкая и быстрая, подходит для слабых компьютеров. Это модель попроще: ответы короче и менее точные, на длинных записях возможны пропуски. Для лучших ответов выберите Gemma 4 12B.",
     file_name: "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
     url: "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/main/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
     size: 4_215_695_776,
     sha256: "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
 };
 
-/// Модель по умолчанию.
-pub const DEFAULT_MODEL: LlmModel = GEMMA_12B;
+/// Модель по умолчанию: лёгкая, запускается на любом компьютере (пользователя предупреждает её описание).
+pub const DEFAULT_MODEL: LlmModel = GEMMA_E4B;
 
 pub const CATALOG: &[LlmModel] = &[GEMMA_12B, GEMMA_E4B];
 
@@ -244,10 +244,10 @@ mod tests {
             assert!(m.url.starts_with("https://huggingface.co/") && m.url.ends_with(m.file_name));
             assert!(m.file_name.ends_with(".gguf") && m.size > 1_000_000_000);
         }
-        assert_eq!(DEFAULT_MODEL.id, "gemma-4-12b");
+        assert_eq!(DEFAULT_MODEL.id, "gemma-4-e4b");
         assert!(LlmModel::find("gemma-4-e4b").is_some() && LlmModel::find("нет").is_none());
         assert!(GEMMA_12B.size > GEMMA_E4B.size);
-        assert_eq!(LlmChoice::default(), LlmChoice::Catalog("gemma-4-12b".into()));
+        assert_eq!(LlmChoice::default(), LlmChoice::Catalog("gemma-4-e4b".into()));
     }
 
     #[test]

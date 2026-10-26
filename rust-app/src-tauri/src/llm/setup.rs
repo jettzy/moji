@@ -289,7 +289,7 @@ mod tests {
         let (models, ollama) = (tmp_dir("d-m"), tmp_dir("d-o"));
         // Ничего нет: предлагаем рекомендуемую модель каталога, её придётся скачать.
         let opts = model_options(&models, Some(&ollama));
-        assert_eq!(default_choice(None, &opts), LlmChoice::Catalog("gemma-4-12b".into()));
+        assert_eq!(default_choice(None, &opts), LlmChoice::Catalog("gemma-4-e4b".into()));
         // Скачана лёгкая модель каталога: берём её, не качая рекомендуемую.
         let _model_file = fake_catalog_model(&models, &super::super::models::GEMMA_E4B);
         let opts = model_options(&models, Some(&ollama));

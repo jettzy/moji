@@ -32,7 +32,7 @@ let settings = {
   diarize: true,
   speakers: null,
   diarize_threshold: 0.85,
-  llm: { catalog: "gemma-4-12b" },
+  llm: { catalog: "gemma-4-e4b" },
 };
 
 const listeners = { state: new Set(), progress: new Set(), setup: new Set(), ask_stage: new Set(), storage_move: new Set() };
@@ -68,8 +68,8 @@ const components = [
 ];
 const llmOptions = [
   { choice: { ollama: "gemma4:12b" }, title: "gemma4:12b (из Ollama)", description: "Уже скачана на этом компьютере.", size: 8100 * MB, available: true },
-  { choice: { catalog: "gemma-4-12b" }, title: "Gemma 4 12B", description: "Рекомендуется.", size: 6716 * MB, available: false },
-  { choice: { catalog: "gemma-4-e4b" }, title: "Gemma 4 E4B", description: "Лёгкая и быстрая.", size: 4216 * MB, available: false },
+  { choice: { catalog: "gemma-4-12b" }, title: "Gemma 4 12B", description: "Лучшие ответы по-русски. Нужно около 8 ГБ видеопамяти.", size: 6716 * MB, available: false },
+  { choice: { catalog: "gemma-4-e4b" }, title: "Gemma 4 E4B", description: "Лёгкая и быстрая, но попроще: ответы менее точные, на длинных записях возможны пропуски.", size: 4216 * MB, available: false },
 ];
 let installing = false;
 let droppedOnce = false;

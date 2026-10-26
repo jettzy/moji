@@ -35,12 +35,24 @@ let settings = {
   llm: { catalog: "gemma-4-12b" },
 };
 
-const listeners = { state: new Set(), progress: new Set(), setup: new Set(), ask_stage: new Set() };
+const listeners = { state: new Set(), progress: new Set(), setup: new Set(), ask_stage: new Set(), storage_move: new Set() };
 export function listen(name, fn) {
   listeners[name].add(fn);
   return () => listeners[name].delete(fn);
 }
 const askCancelled = new Set();
+let moveCancelled = false;
+const location = { path: "C:\\Users\\user\\AppData\\Local\\com.arx.rust-app", default_path: "C:\\Users\\user\\AppData\\Local\\com.arx.rust-app" };
+const storageItems = [
+  { id: "records", group: "records", title: "Записи и расшифровки", bytes: 412 * 1_000_000, removable: false, in_use: false },
+  { id: "whisper:small", group: "models", title: "Whisper small", bytes: 488 * 1_000_000, removable: true, in_use: true },
+  { id: "whisper:medium", group: "models", title: "Whisper medium", bytes: 1534 * 1_000_000, removable: true, in_use: false },
+  { id: "llm:gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf", group: "models", title: "Языковая модель Gemma 4 E4B", bytes: 4216 * 1_000_000, removable: true, in_use: false },
+  { id: "diarize", group: "models", title: "Определение говорящих", bytes: 34 * 1_000_000, removable: true, in_use: false },
+  { id: "search", group: "models", title: "Смысловой поиск", bytes: 240 * 1_000_000, removable: true, in_use: false },
+  { id: "llama", group: "engine", title: "Движок языковой модели", bytes: 165 * 1_000_000, removable: true, in_use: false },
+  { id: "cuda", group: "engine", title: "Библиотеки CUDA", bytes: 424 * 1_000_000, removable: true, in_use: false },
+];
 const emit = (name, payload) => listeners[name].forEach((fn) => fn(payload));
 
 
@@ -191,6 +203,36 @@ const handlers = {
   async cancel({ id }) {
     find(id).status = "interrupted";
     emit("state", { id, status: "interrupted", error: null });
+  },
+  async storage_usage() {
+    const items = storageItems.map((i) => ({ ...i }));
+    return { root: location.path, total_bytes: items.reduce((n, i) => n + i.bytes, 0), free_bytes: 118_000_000_000, items };
+  },
+  async delete_storage_item({ id }) {
+    await wait(300);
+    const at = storageItems.findIndex((i) => i.id === id);
+    if (at < 0 || !storageItems[at].removable) throw new Error("Этот элемент удалить нельзя.");
+    return storageItems.splice(at, 1)[0].bytes;
+  },
+  async data_location() {
+    return { ...location, custom: location.path !== location.default_path, env_override: false };
+  },
+  async move_data({ dest }) {
+    moveCancelled = false;
+    const total = storageItems.reduce((n, i) => n + i.bytes, 0);
+    for (let p = 0; p <= 100; p += 5) {
+      emit("storage_move", { done: Math.round((total * p) / 100), total });
+      await wait(150);
+      if (moveCancelled) throw new Error("Перенос отменён.");
+    }
+    location.path = dest ?? location.default_path;
+    return [];
+  },
+  async cancel_move() {
+    moveCancelled = true;
+  },
+  async restart_app() {
+    window.location.reload();
   },
   async cancel_ask({ id }) {
     askCancelled.add(id);

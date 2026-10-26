@@ -1,6 +1,6 @@
 // Настройки: оформление, устройство, модель Whisper, модель LLM, диаризация. Каждое изменение сохраняется сразу.
 
-import { h, clear, fileName } from "../ui.js";
+import { h, clear, fileName, row } from "../ui.js";
 import { icon } from "../icons.js";
 import { api, pickGguf } from "../api.js";
 import { get, set } from "../state.js";
@@ -8,6 +8,7 @@ import { actions, notify } from "../actions.js";
 import { dropdown, slider } from "../controls.js";
 import { T } from "../strings.js";
 import { getTheme, setTheme, THEMES } from "../theme.js";
+import { createStorageGroup } from "./storage.js";
 
 const options = (table) => Object.entries(table).map(([key, [name, hint]]) => [key, name, hint]);
 const WHISPER = options(T.settings.whisper.options);
@@ -29,13 +30,6 @@ function segmented(options, value, onChange, label) {
 
 function toggle(checked, label, onChange) {
   return h("button.switch", { type: "button", role: "switch", "aria-checked": String(checked), "aria-label": label, onclick: () => onChange(!checked) });
-}
-
-function row(title, hint, control) {
-  return h("div.row", null,
-    h("div.row__text", null, h("div.strong", null, title), hint && h("div.t-subtitle.muted", null, hint)),
-    h("div.row__control", null, control),
-  );
 }
 
 /** Ключ варианта модели: сам выбор в виде JSON, как его хранят настройки и отдаёт бэкенд. */
@@ -60,6 +54,8 @@ export function mountSettings(root) {
 
   let saved;
   let timer = 0;
+  /** Раздел «Хранилище» создаётся один раз: его данные грузятся с диска, перерисовка настроек их не сбрасывает. */
+  const storage = createStorageGroup();
   /** Варианты языковой модели от бэкенда (Ollama на компьютере и каталог). */
   let foundModels = [];
   const flash = h("span.saved.t-subtitle", { role: "status" }, icon("check", 16), T.settings.saved);
@@ -145,6 +141,7 @@ export function mountSettings(root) {
         row(t.llm.label, llmHint,
           dropdown({ options: llmOptions, value: choiceKey(s.llm), label: t.llm.label, onChange: chooseLlm })),
       ),
+      storage.el,
       h("section.group", null,
         h("h2.group__title.t-title-20", null, t.groups.about),
         row(t.privacy.label, t.privacy.hint, h("span.chip.chip--green", null, icon("check", 16), t.privacy.chip)),

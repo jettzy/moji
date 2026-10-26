@@ -160,6 +160,8 @@ struct Inner {
     /// Идёт скачивание компонентов (экран первого запуска).
     setup_busy: AtomicBool,
     setup_cancel: AtomicBool,
+    /// Остановить перенос папки данных.
+    move_cancel: AtomicBool,
 }
 
 /// Общее состояние приложения. Копия дёшева: внутри `Arc`.
@@ -210,6 +212,7 @@ impl Service {
             asks: Mutex::new(HashMap::new()),
             setup_busy: AtomicBool::new(false),
             setup_cancel: AtomicBool::new(false),
+            move_cancel: AtomicBool::new(false),
         })))
     }
 
@@ -750,6 +753,69 @@ impl Service {
         Ok((url, device))
     }
 
+    // ---- хранилище ----
+
+    /// Сколько места занято и чем; сколько свободно на диске.
+    pub fn storage_usage(&self) -> crate::data::Usage {
+        let settings = lock(&self.0.settings).clone();
+        let root = self.0.storage.root();
+        crate::data::usage(root, &settings, crate::gpu_runtime::loaded(), provision::free_space(root))
+    }
+
+    /// Занята ли очередь или скачивание: пока это так, модели и папку данных трогать нельзя.
+    fn busy_reason(&self) -> Option<&'static str> {
+        if !lock(&self.0.queue).snapshot().is_empty() {
+            Some("Идёт обработка записей. Дождитесь окончания или остановите её.")
+        } else if self.0.setup_busy.load(Ordering::SeqCst) {
+            Some("Идёт скачивание или перенос данных. Дождитесь окончания.")
+        } else {
+            None
+        }
+    }
+
+    /// Освобождает файлы, которые держат модель и поиск, чтобы их можно было удалить или перенести.
+    fn release_models(&self) {
+        self.stop_llm();
+        *lock(&self.0.embedder) = None;
+    }
+
+    /// Удаляет модель или компонент из раздела «Хранилище». Возвращает освобождённое место.
+    pub fn delete_storage_item(&self, id: &str) -> Result<u64, ServiceError> {
+        if let Some(why) = self.busy_reason() {
+            return Err(msg(why));
+        }
+        self.release_models();
+        let freed = crate::data::delete_item(self.0.storage.root(), id, crate::gpu_runtime::loaded()).map_err(ServiceError::Message)?;
+        tracing::info!(id, freed, "удалено из хранилища");
+        Ok(freed)
+    }
+
+    /// Переносит папку данных. После успеха приложение нужно перезапустить: оно ещё смотрит на старое место.
+    pub fn relocate_data(
+        &self,
+        dest: &Path,
+        default_root: &Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<crate::data::MoveReport, ServiceError> {
+        if let Some(why) = self.busy_reason() {
+            return Err(msg(why));
+        }
+        if self.0.setup_busy.swap(true, Ordering::SeqCst) {
+            return Err(msg("Идёт скачивание или перенос данных. Дождитесь окончания."));
+        }
+        self.0.move_cancel.store(false, Ordering::SeqCst);
+        self.release_models();
+        let root = self.0.storage.root().to_path_buf();
+        let free = provision::free_space(dest);
+        let result = crate::data::move_data(&root, dest, default_root, free, &self.0.move_cancel, progress);
+        self.0.setup_busy.store(false, Ordering::SeqCst);
+        result.map_err(ServiceError::Message)
+    }
+
+    pub fn cancel_move(&self) {
+        self.0.move_cancel.store(true, Ordering::SeqCst);
+    }
+
     /// Останавливает llama-server (закрытие окна, смена настроек).
     pub fn stop_llm(&self) {
         *lock(&self.0.llm) = None;
@@ -1044,6 +1110,31 @@ mod tests {
         std::fs::remove_file(&model).unwrap();
         let tiny = Settings { whisper_model: "tiny".into(), ..chosen };
         assert_eq!(svc.set_settings(tiny).unwrap().whisper_model, "tiny");
+    }
+
+    #[test]
+    fn storage_items_are_listed_and_not_deleted_while_busy() {
+        let dir = TempDir::new("storage");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let model = svc.storage().models_dir().join("ggml-medium.bin");
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(&model, vec![1u8; 4096]).unwrap();
+        let usage = svc.storage_usage();
+        assert!(usage.items.iter().any(|i| i.id == "whisper:medium" && i.bytes == 4096 && i.removable));
+        assert!(usage.total_bytes >= 4096);
+        // Пока запись обрабатывается, модели трогать нельзя.
+        let busy = svc.upload(&input_file(&dir, "block.wav")).unwrap();
+        wait_status(&svc, &busy.id, Status::Processing);
+        assert!(svc.delete_storage_item("whisper:medium").unwrap_err().to_string().contains("обработка"));
+        assert!(model.exists());
+        let dest = dir.0.join("elsewhere");
+        assert!(svc.relocate_data(&dest, &dir.0.join("default"), &mut |_, _| {}).unwrap_err().to_string().contains("обработка"));
+        svc.cancel(&busy.id).unwrap();
+        wait_status(&svc, &busy.id, Status::Interrupted);
+        assert_eq!(svc.delete_storage_item("whisper:medium").unwrap(), 4096);
+        assert!(!model.exists());
+        assert!(svc.delete_storage_item("../settings").is_err());
+        svc.shutdown();
     }
 
     #[test]

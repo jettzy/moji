@@ -164,7 +164,7 @@ pub fn resolve_root(override_dir: Option<std::ffi::OsString>, default: PathBuf) 
 
 /// Корень данных с учётом `TRANSCRIBE_DATA_DIR`.
 pub fn data_root(default: PathBuf) -> PathBuf {
-    resolve_root(std::env::var_os(DATA_DIR_ENV), default)
+    crate::data::resolve_data_root(std::env::var_os(DATA_DIR_ENV), default)
 }
 
 #[derive(Debug, Clone)]

@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod commands;
+pub mod data;
 pub mod diarize;
 pub mod export;
 pub mod gpu_runtime;
@@ -73,6 +74,12 @@ pub fn run() {
             commands::clip,
             commands::transcript_txt,
             commands::export_transcript,
+            commands::storage_usage,
+            commands::delete_storage_item,
+            commands::data_location,
+            commands::move_data,
+            commands::cancel_move,
+            commands::restart_app,
             commands::cancel_ask,
             commands::get_chat,
             commands::save_chat,

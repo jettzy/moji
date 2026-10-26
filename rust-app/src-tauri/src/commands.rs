@@ -89,6 +89,87 @@ pub fn cancel_ask(service: State<'_, Service>, id: String) {
     service.cancel_ask(&id);
 }
 
+/// Занятое место по частям.
+#[tauri::command]
+pub fn storage_usage(service: State<'_, Service>) -> crate::data::Usage {
+    service.storage_usage()
+}
+
+/// Удаляет модель или компонент. Возвращает освобождённое место в байтах.
+#[tauri::command]
+pub async fn delete_storage_item(service: State<'_, Service>, id: String) -> Result<u64, String> {
+    blocking(&service, move |s| s.delete_storage_item(&id)).await
+}
+
+#[derive(serde::Serialize)]
+pub struct DataLocation {
+    pub path: String,
+    pub default_path: String,
+    /// Данные лежат не в папке по умолчанию.
+    pub custom: bool,
+    /// Папку задаёт переменная окружения `TRANSCRIBE_DATA_DIR`: из приложения её не сменить.
+    pub env_override: bool,
+}
+
+fn env_override() -> bool {
+    std::env::var_os(crate::storage::DATA_DIR_ENV).is_some_and(|v| !v.is_empty())
+}
+
+/// Где лежат данные сейчас и где по умолчанию.
+#[tauri::command]
+pub fn data_location(app: tauri::AppHandle, service: State<'_, Service>) -> Result<DataLocation, String> {
+    use tauri::Manager;
+    let default = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let path = service.storage().root().to_path_buf();
+    Ok(DataLocation {
+        custom: path != default,
+        path: path.display().to_string(),
+        default_path: default.display().to_string(),
+        env_override: env_override(),
+    })
+}
+
+/// Переносит данные в `dest` (без него — в папку по умолчанию). Ход виден по событию `storage_move`.
+/// Возвращает файлы, которые не удалось убрать на старом месте. После успеха нужен перезапуск.
+#[tauri::command]
+pub async fn move_data(
+    app: tauri::AppHandle,
+    service: State<'_, Service>,
+    dest: Option<String>,
+) -> Result<Vec<String>, String> {
+    use tauri::{Emitter, Manager};
+    if env_override() {
+        return Err("Папку данных задаёт переменная окружения TRANSCRIBE_DATA_DIR, из приложения её не сменить.".into());
+    }
+    let default = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let dest = dest.map_or_else(|| default.clone(), PathBuf::from);
+    blocking(&service, move |s| {
+        let mut last = u64::MAX;
+        let report = s.relocate_data(&dest, &default, &mut |done, total| {
+            // Событие на каждый процент, а не на каждый блок копирования.
+            let percent = if total > 0 { done * 100 / total } else { 100 };
+            if percent != last {
+                last = percent;
+                let _ = app.emit("storage_move", serde_json::json!({ "done": done, "total": total }));
+            }
+        })?;
+        Ok(report.leftovers)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_move(service: State<'_, Service>) {
+    service.cancel_move();
+}
+
+/// Перезапускает приложение (после переноса данных).
+#[tauri::command]
+pub fn restart_app(app: tauri::AppHandle, service: State<'_, Service>) {
+    service.shutdown();
+    app.restart();
+}
+
 #[tauri::command]
 pub fn transcript_txt(service: State<'_, Service>, id: String) -> Result<String, String> {
     service.transcript_txt(&id).map_err(text)

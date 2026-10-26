@@ -380,6 +380,10 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 .row + .row { border-top: 1px solid var(--primary-5); }
 .row__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .row__control { flex: none; display: flex; align-items: center; gap: var(--ui-space-10); min-width: 0; }
+.group__sub { padding: var(--ui-space-12) var(--ui-space-20) var(--ui-space-4); }
+.row__title { display: flex; align-items: center; gap: var(--ui-space-8); flex-wrap: wrap; font-weight: 600; }
+.size { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.row__text .t-subtitle { overflow-wrap: anywhere; }
 .saved { color: var(--accent-green); display: inline-flex; align-items: center; gap: var(--ui-space-4); opacity: 0; transition: opacity .3s; }
 .saved--show { opacity: 1; }
 

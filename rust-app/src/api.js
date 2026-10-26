@@ -27,6 +27,12 @@ export const api = {
   setupStatus: () => call("setup_status"),
   setupInstall: (ids) => call("setup_install", { ids }),
   setupCancel: () => call("setup_cancel"),
+  storageUsage: () => call("storage_usage"),
+  deleteStorageItem: (id) => call("delete_storage_item", { id }),
+  dataLocation: () => call("data_location"),
+  moveData: (dest) => call("move_data", { dest }),
+  cancelMove: () => call("cancel_move"),
+  restartApp: () => call("restart_app"),
   cancelAsk: (id) => call("cancel_ask", { id }),
   getChat: (id) => call("get_chat", { id }),
   saveChat: (id, messages) => call("save_chat", { id, messages }),
@@ -93,6 +99,19 @@ export async function pickGguf() {
     input.addEventListener("cancel", () => resolve(null));
     input.click();
   });
+}
+
+/**
+ * Выбор папки. Возвращает путь или `null`, если пользователь отказался.
+ * В браузере (заглушка) возвращается условный путь.
+ */
+export async function pickFolder() {
+  if (inTauri) {
+    const dialog = tauri.dialog;
+    if (!dialog?.open) throw T.files.pickUnavailable;
+    return (await dialog.open({ directory: true, multiple: false })) ?? null;
+  }
+  return "D:\\Расшифровка";
 }
 
 /**

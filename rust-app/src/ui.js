@@ -138,3 +138,11 @@ export function confirmDialog({ title, text, confirm, cancel, danger = false }) 
 
 /** Имя файла из пути с любыми разделителями. */
 export const fileName = (path) => String(path).split(/[\\/]/).pop();
+
+/** Строка раздела настроек: название с пояснением слева, элемент управления справа. */
+export function row(title, hint, control) {
+  return h("div.row", null,
+    h("div.row__text", null, h("div.strong", null, title), hint && h("div.t-subtitle.muted", null, hint)),
+    h("div.row__control", null, control),
+  );
+}

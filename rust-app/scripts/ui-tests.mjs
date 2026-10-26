@@ -176,6 +176,16 @@ test("вопросы: история переживает перезагрузк
   await until(page, () => document.querySelectorAll(".ask__log .bubble").length === 0, "пустая история после очистки");
 });
 
+test("кот: нажатия выпускают значки, частые нажатия добавляют новые", async (page) => {
+  await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "no-preference" }]);
+  await openHome(page);
+  await page.click(".brand-cat");
+  await until(page, () => document.querySelectorAll(".purr-bit").length === 1, "значок после первого нажатия");
+  for (let i = 0; i < 3; i++) await page.click(".brand-cat");
+  await until(page, () => document.querySelectorAll(".purr-bit").length > 3, "больше значков при частых нажатиях");
+  await until(page, () => document.querySelectorAll(".purr-bit").length === 0, "значки убираются после анимации", 4000);
+});
+
 // ---------- настройки ----------
 
 async function openSettings(page) {

@@ -6,12 +6,20 @@ import brandUrl from "../logo.png";
 import { get, set } from "../state.js";
 import { actions } from "../actions.js";
 import { T } from "../strings.js";
+import { attachPurr } from "../purr.js";
 
 /** Логотип приложения: тот же кот, что в иконке (PNG 96 px для чёткости на экранах с масштабом). */
 function brandMark() {
   const el = h("img.brand-mark", { alt: "", "aria-hidden": "true", draggable: "false" });
   el.src = brandUrl;
   return el;
+}
+
+/** Кот мурлычет и пускает волны по нажатию; название рядом ведёт на главную. */
+function catButton() {
+  const btn = h("button.brand-cat", { type: "button", "aria-label": T.nav.purr, title: T.nav.purr }, brandMark());
+  attachPurr(btn, btn);
+  return btn;
 }
 
 const DOT = { queued: "", processing: "blue dot--pulse", done: "green", error: "red", interrupted: "yellow" };
@@ -82,9 +90,9 @@ function buildSkeleton(root) {
   const list = h("div.sidebar__list");
   clear(root).append(
     h("div.sidebar__head", null,
-      h("button.sidebar__brand", { type: "button", onclick: actions.home },
-        brandMark(),
-        h("span.t-title-20", null, T.app),
+      h("div.sidebar__brand", null,
+        catButton(),
+        h("button.sidebar__name.t-title-20", { type: "button", onclick: actions.home }, T.app),
       ),
       h("button.btn.btn--icon", { type: "button", "aria-label": T.nav.settings, title: T.nav.settings, onclick: actions.settings }, icon("gear", 20)),
     ),

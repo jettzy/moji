@@ -96,8 +96,12 @@ h1, h2, h3, p { margin: 0; }
   border-right: 1px solid var(--primary-8);
 }
 .sidebar__head { display: flex; align-items: center; justify-content: space-between; padding: var(--ui-space-20) var(--ui-space-16) var(--ui-space-12); }
-.sidebar__brand { display: flex; align-items: center; gap: var(--ui-space-10); background: none; border: 0; padding: 0; color: inherit; }
+.sidebar__brand { display: flex; align-items: center; gap: var(--ui-space-10); }
+.sidebar__name { background: none; border: 0; padding: 0; color: inherit; }
+.brand-cat { position: relative; display: block; flex: none; background: none; border: 0; padding: 0; border-radius: var(--r-control); cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .brand-mark { width: 32px; height: 32px; display: block; flex: none; }
+.purr-bit { opacity: 0; position: absolute; left: 50%; top: 50%; display: block; color: var(--primary-60); pointer-events: none; z-index: 5; will-change: transform, opacity, filter; }
+.purr-bit svg { display: block; width: 100%; height: 100%; }
 .sidebar__add { padding: 0 var(--ui-space-16) var(--ui-space-12); }
 .sidebar__search { position: relative; padding: 0 var(--ui-space-16) var(--ui-space-8); }
 .sidebar__search[hidden] { display: none; }

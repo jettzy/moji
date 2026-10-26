@@ -38,6 +38,7 @@ export const T = deep({
   nav: {
     addRecord: "Добавить запись",
     settings: "Настройки",
+    purr: "Погладить кота",
     inProgress: "В работе",
     records: "Записи",
     noRecords: "Здесь появятся ваши записи.",

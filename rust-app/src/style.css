@@ -123,6 +123,8 @@ h1, h2, h3, p { margin: 0; }
 .tsearch__box { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; }
 .tsearch { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--ui-space-6); margin-left: auto; flex: 1 1 260px; max-width: 380px; min-width: 0; }
 .tsearch .tsearch__input { width: 100%; min-width: 0; height: var(--h-md); padding-left: calc(var(--ui-space-32) + var(--ui-space-4)); padding-right: 108px; }
+/* Место под счётчик и крестик нужно только когда есть запрос, иначе подсказка обрезается. */
+.tsearch .tsearch__input:placeholder-shown { padding-right: var(--ui-space-12); }
 .tsearch .tsearch__input::-webkit-search-cancel-button { display: none; }
 .tsearch__icon { position: absolute; left: var(--ui-space-10); top: 9px; display: grid; color: var(--primary-50); pointer-events: none; }
 .tsearch__count { position: absolute; right: 38px; top: 0; height: var(--h-md); display: flex; align-items: center; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
@@ -166,7 +168,7 @@ h1, h2, h3, p { margin: 0; }
 
 /* ---------- Поля, переключатели, списки, ползунки ---------- */
 
-.field { height: var(--h-lg); padding: 0 var(--ui-space-12); border: 1px solid var(--primary-10); border-radius: var(--r-control); background: var(--field); transition: border-color var(--t-fast); }
+.field { text-overflow: ellipsis; height: var(--h-lg); padding: 0 var(--ui-space-12); border: 1px solid var(--primary-10); border-radius: var(--r-control); background: var(--field); transition: border-color var(--t-fast); }
 .field:hover { border-color: var(--primary-20); }
 .field:focus-visible { outline: none; border-color: var(--accent-blue); }
 

@@ -124,7 +124,7 @@ export const T = deep({
   ask: {
     title: "Вопросы по записи",
     label: "Вопрос по записи",
-    placeholder: "Например: что решили по бюджету?",
+    placeholder: "Задайте вопрос по записи",
     send: "Задать вопрос",
     searching: "Ищу ответ",
     stage: {

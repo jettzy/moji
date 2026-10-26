@@ -1,7 +1,8 @@
 // Снимки экранов интерфейса в двух темах и двух ширинах (PLAN M17).
 // Запуск: npm run snapshots. Поднимает Vite с заглушкой бэкенда, открывает Chrome или Edge,
 // который уже стоит на компьютере (браузер не скачивается), и кладёт PNG в snapshots/.
-// Заодно проверяет: нет горизонтальной прокрутки и нет ошибок в консоли. Иначе завершается кодом 1.
+// Заодно проверяет: нет горизонтальной прокрутки и ошибок в консоли, подсказки полей помещаются целиком,
+// обрезанный текст имеет многоточие и подсказку. Иначе завершается кодом 1.
 
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -14,6 +15,7 @@ const outDir = join(root, "snapshots");
 const THEMES = ["light", "dark"];
 const SIZES = [
   { width: 900, height: 700 },
+  { width: 1040, height: 700 },
   { width: 1400, height: 900 },
 ];
 
@@ -33,6 +35,28 @@ function findBrowser() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Выполняется в странице: подсказки полей, которые не помещаются, и обрезанный текст без многоточия или подсказки. */
+function findTextProblems() {
+  const out = [];
+  const ctx = document.createElement("canvas").getContext("2d");
+  for (const input of document.querySelectorAll("input")) {
+    if (!input.placeholder || !input.offsetParent) continue;
+    const cs = getComputedStyle(input);
+    ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const have = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    if (ctx.measureText(input.placeholder).width > have) out.push(`подсказка поля не помещается: «${input.placeholder}»`);
+  }
+  for (const el of document.querySelectorAll("body *")) {
+    if (!el.offsetParent || el.closest("svg") || !el.textContent.trim()) continue;
+    const cs = getComputedStyle(el);
+    const clipped = (cs.overflowX === "hidden" || cs.overflowX === "auto") && el.scrollWidth > el.clientWidth + 1;
+    if (clipped && (cs.textOverflow !== "ellipsis" || !(el.title || el.parentElement?.title))) {
+      out.push(`текст обрезан без многоточия или подсказки: «${el.textContent.trim().slice(0, 40)}»`);
+    }
+  }
+  return out;
+}
 
 /** Нажимает первую кнопку или пункт, в тексте которого есть `text`. */
 const clickText = (page, selector, text) =>
@@ -75,6 +99,7 @@ async function main() {
             return main ? main.scrollWidth - main.clientWidth : 0;
           });
           if (overflow > 1) problems.push(`${label}/${name}: горизонтальная прокрутка на ${overflow} px`);
+          for (const text of await page.evaluate(findTextProblems)) problems.push(`${label}/${name}: ${text}`);
           await page.screenshot({ path: join(outDir, `${label}-${name}.png`) });
           shots += 1;
         };

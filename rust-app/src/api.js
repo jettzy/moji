@@ -77,11 +77,11 @@ export async function pickFiles() {
  * Диалог «Сохранить как». Возвращает путь или `null`, если пользователь отказался.
  * В браузере (заглушка) путём служит предложенное имя.
  */
-export async function pickSavePath(defaultName, extension, label) {
+export async function pickSavePath(defaultName, filters) {
   if (!inTauri) return defaultName;
   const dialog = tauri.dialog;
   if (!dialog?.save) throw T.files.saveUnavailable;
-  return (await dialog.save({ defaultPath: defaultName, filters: [{ name: label, extensions: [extension] }] })) ?? null;
+  return (await dialog.save({ defaultPath: defaultName, filters })) ?? null;
 }
 
 /**

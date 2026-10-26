@@ -3,7 +3,7 @@
 import { api, pickFiles, pickSavePath } from "./api.js";
 import { get, set } from "./state.js";
 import { T } from "./strings.js";
-import { confirmDialog } from "./ui.js";
+import { confirmDialog, formatTime } from "./ui.js";
 
 let noticeTimer = 0;
 
@@ -21,6 +21,9 @@ async function guard(work) {
     return undefined;
   }
 }
+
+/** Имя файла без расширения и без символов, недопустимых в Windows. */
+const safeBase = (name) => String(name ?? T.files.defaultName).replace(/\.[^.\s]{1,5}$/u, "").replace(/[\\/:*?"<>|]/gu, "_");
 
 async function refreshList() {
   const records = await api.list();
@@ -147,18 +150,30 @@ export const actions = {
   /** Сохраняет расшифровку в файл `.txt` или `.srt` через диалог «Сохранить как». */
   exportAs(id, format, name) {
     return guard(async () => {
-      const base = String(name ?? T.files.defaultName).replace(/\.[^.\s]{1,5}$/u, "").replace(/[\\/:*?"<>|]/gu, "_");
       const label = format === "srt" ? T.files.saveSrt : T.files.saveTxt;
-      const dest = await pickSavePath(`${base}.${format}`, format, label);
+      const dest = await pickSavePath(`${safeBase(name)}.${format}`, [{ name: label, extensions: [format] }]);
       if (!dest) return;
       await api.exportTranscript(id, format, dest);
       notify(T.record.savedTo(dest));
     });
   },
 
+  /**
+   * Вырезает отрезок записи и сохраняет через диалог «Сохранить как». Формат (mp3 или wav) берётся
+   * из расширения выбранного файла; без расширения сохраняется mp3.
+   */
   clip(id, startMs, endMs) {
     return guard(async () => {
-      const path = await api.clip(id, startMs, endMs, "mp3");
+      const name = get().current?.meta.id === id ? get().current.meta.name : get().records.find((r) => r.id === id)?.name;
+      const span = `${formatTime(startMs)}–${formatTime(endMs)}`.replaceAll(":", "-");
+      const picked = await pickSavePath(`${safeBase(name)} ${span}.mp3`, [
+        { name: T.files.clipMp3, extensions: ["mp3"] },
+        { name: T.files.clipWav, extensions: ["wav"] },
+      ]);
+      if (!picked) return;
+      const format = /\.wav$/iu.test(picked) ? "wav" : "mp3";
+      const dest = /\.(mp3|wav)$/iu.test(picked) ? picked : `${picked}.${format}`;
+      const path = await api.clip(id, startMs, endMs, format, dest);
       notify(T.record.clipSaved(path));
     });
   },

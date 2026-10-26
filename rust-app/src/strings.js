@@ -237,6 +237,8 @@ export const T = deep({
     defaultName: "расшифровка",
     saveTxt: "Текст",
     saveSrt: "Субтитры",
+    clipMp3: "Звук MP3",
+    clipWav: "Звук WAV",
     mediaFilter: "Аудио и видео",
     pickUnavailable: "Диалог выбора файла сейчас недоступен. Перетащите файл в окно.",
     saveUnavailable: "Диалог сохранения сейчас недоступен.",

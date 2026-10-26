@@ -214,8 +214,9 @@ const handlers = {
       ],
     };
   },
-  async clip({ id, startMs }) {
+  async clip({ id, startMs, dest }) {
     await wait(500);
+    if (dest) return dest;
     return `C:\\Users\\user\\AppData\\Local\\transcribe\\data\\${id}\\clip-${startMs}.mp3`;
   },
   async set_speaker_names({ id, names }) {

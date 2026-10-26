@@ -98,6 +98,7 @@
 
 ### Удалено
 - Python-версия: `app.py`, `static/`, `run.bat`, `run.sh`, `requirements.txt`, `requirements-gpu.txt`, `requirements-dev.txt`, `tests/`, `pytest.ini`, `.venv`. Код остался в истории git (коммит `d2d1f30`). Записи в `data/` и `models/` не тронуты, их перенос не нужен (PLAN K).
+- Остатки шаблона Tauri: `rust-app/src/styles.css` и `rust-app/src/assets/` (`tauri.svg`, `javascript.svg`); на них никто не ссылался (PLAN L14).
 
 ## [0.1.0] - 2026-10-25
 

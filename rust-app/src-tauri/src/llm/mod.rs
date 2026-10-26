@@ -3,6 +3,7 @@
 
 pub mod answer;
 pub mod client;
+pub mod decisions;
 pub mod general;
 pub mod install;
 pub mod models;

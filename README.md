@@ -38,6 +38,17 @@ cd rust-app
 npm run tauri build -- --bundles nsis
 ```
 
+Все шаги одной командой: `.\scripts\build-installer.ps1` (после неё установщик в `C:\wt\release\bundle\nsis\`).
+
+### Подпись
+
+```powershell
+.\scripts\setup-signing.ps1 -Thumbprint <отпечаток купленного сертификата>   # или -SelfSigned для проверки цепочки
+.\scripts\build-installer.ps1 -Sign
+```
+
+Самоподписанный сертификат создаёт корректную подпись, но Windows ему не доверяет и предупреждение SmartScreen остаётся. Чтобы оно исчезло, нужен сертификат удостоверяющего центра (OV или EV) или служба подписи вроде Azure Trusted Signing; тогда в `setup-signing.ps1` указывается его отпечаток. Закрытый ключ остаётся в хранилище Windows, в репозиторий ничего секретного не попадает.
+
 Установщик появится в `C:\wt\release\bundle\nsis\`. Он ставится без прав администратора и кладёт рядом с exe всё из `src-tauri/runtime/`. Модели, `llama-server`, языковая модель и библиотеки CUDA (cuBLAS, 550 МБ) в установщик не входят: приложение скачивает их при первом запуске (экран «Подготовка к работе»). Без CUDA exe запускается и считает на процессоре. Положить cuBLAS в установщик можно ключом `-WithCuda` у скрипта. CPU-сборка без CUDA совсем: `cargo build --release --no-default-features`.
 
 ## Что где лежит

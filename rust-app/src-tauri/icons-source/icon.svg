@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="brand-bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#82b1ff"/>
       <stop offset="1" stop-color="#665fff"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#brand-bg)"/>
   <g transform="translate(28 32) scale(8)" fill="#fff">
     <path d="M12.5 1C18.299 1 23 5.701 23 11.5S18.299 22 12.5 22c-1.922 0-3.725-.518-5.276-1.42a6.97 6.97 0 0 1-4.961 1.382 1 1 0 0 1-.457-1.822 5 5 0 0 0 1.998-2.756A10.45 10.45 0 0 1 2 11.5C2 5.701 6.701 1 12.5 1"/>
   </g>

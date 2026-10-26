@@ -7,3 +7,6 @@ models/
 .idea/
 Thumbs.db
 desktop.ini
+
+# Локальная настройка подписи установщика (создаётся scripts/setup-signing.ps1)
+rust-app/src-tauri/tauri.sign.conf.json

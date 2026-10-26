@@ -2,9 +2,16 @@
 
 import { h, clear, formatDate, formatDuration, STATUS_TEXT, STAGE_TEXT } from "../ui.js";
 import { icon } from "../icons.js";
-import brandIcon from "../../src-tauri/icons-source/icon.svg?url";
+import brandSvg from "../../src-tauri/icons-source/icon.svg?raw";
 import { get } from "../state.js";
 import { actions } from "../actions.js";
+
+/** Логотип приложения: тот же SVG, из которого собраны иконки (встроен в код, а не грузится по адресу, чтобы не застрять в кэше). */
+function brandMark() {
+  const el = h("span.brand-mark", { "aria-hidden": "true" });
+  el.innerHTML = brandSvg;
+  return el;
+}
 
 const DOT = { queued: "", processing: "blue dot--pulse", done: "green", error: "red", interrupted: "yellow" };
 
@@ -57,7 +64,7 @@ export function renderSidebar(root) {
       "div.sidebar__head",
       null,
       h("button.sidebar__brand", { type: "button", onclick: actions.home },
-        h("img.brand-mark", { src: brandIcon, alt: "", width: 32, height: 32 }),
+        brandMark(),
         h("span.t-title-20", null, "Расшифровка"),
       ),
       h("button.btn.btn--icon", { type: "button", "aria-label": "Настройки", title: "Настройки", onclick: actions.settings }, icon("gear", 22)),

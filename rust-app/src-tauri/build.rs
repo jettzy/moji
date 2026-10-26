@@ -5,6 +5,10 @@ const SHERPA_DLLS: &[&str] =
     &["onnxruntime.dll", "onnxruntime_providers_shared.dll", "sherpa-onnx-c-api.dll"];
 
 fn main() {
+    // Иконка зашивается в exe при сборке: без этого после смены файлов в icons/ cargo не
+    // пересобирает уже собранный exe, и в окне остаётся старая иконка.
+    println!("cargo:rerun-if-changed=icons");
+    println!("cargo:rerun-if-changed=tauri.conf.json");
     tauri_build::build();
     copy_sherpa_dlls_for_tests();
     delay_load_cublas();

@@ -1,12 +1,6 @@
-# Окружение и локальные данные
-.venv/
+# Локальные данные
 data/
 models/
-
-# Python
-__pycache__/
-*.pyc
-.pytest_cache/
 
 # Редакторы и ОС
 .vscode/

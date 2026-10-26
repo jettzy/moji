@@ -1,0 +1,80 @@
+pub mod audio;
+pub mod commands;
+pub mod diarize;
+pub mod llm;
+pub mod logging;
+pub mod queue;
+pub mod search;
+pub mod service;
+pub mod settings;
+pub mod storage;
+pub mod transcribe;
+
+// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        // Должен идти первым. Второй запуск передаёт управление первому и завершается.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager;
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            use tauri::Manager;
+            let root = storage::data_root(app.path().app_local_data_dir()?);
+            let st = storage::Storage::open(root)?;
+            st.cleanup_tmp()?;
+            // Журнал не обязателен: без него приложение работает.
+            if let Err(e) = logging::init(&st.log_path()) {
+                eprintln!("журнал не подключён: {e}");
+            }
+            tracing::info!(root = %st.root().display(), "приложение запущено");
+            let ffmpeg = audio::locate_ffmpeg()
+                .map_err(|e| tracing::warn!("{e}"))
+                .ok();
+            let handle = app.handle().clone();
+            let sink: queue::Sink = std::sync::Arc::new(move |e| commands::emit_event(&handle, e));
+            let service = service::Service::new(
+                st.clone(),
+                ffmpeg,
+                llm::models::default_ollama_dir(),
+                sink,
+            )?;
+            app.manage(st);
+            app.manage(service);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            commands::upload,
+            commands::list,
+            commands::get,
+            commands::delete,
+            commands::cancel,
+            commands::ask,
+            commands::clip,
+            commands::transcript_txt,
+            commands::get_settings,
+            commands::set_settings,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Окно закрыто или приложение выходит иначе: остановить очередь и llama-server.
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(service) = app.try_state::<service::Service>() {
+                    service.shutdown();
+                }
+            }
+        });
+}

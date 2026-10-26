@@ -1,28 +1,30 @@
 ---
 name: harness-verify
-description: Проверка изменений проекта транскрибации перед отметкой задачи готовой. Компиляция, затем pytest, если тесты есть. Используй после любой правки кода в рамках PLAN.md.
+description: Проверка изменений Rust-приложения перед отметкой задачи готовой. cargo check, cargo test, сборка интерфейса. Используй после любой правки кода в рамках PLAN.md.
 ---
 
 # Проверка
 
-Запускать из корня проекта `E:\Загрузки\transcribe-app\transcribe-app`.
+Запускать из корня проекта `E:\Загрузки\transcribe-app\transcribe-app`. Перед сборкой в PowerShell:
 
-1. Компиляция затронутых файлов:
-
-```bash
-.venv/Scripts/python.exe -m py_compile app.py
+```powershell
+$env:CARGO_TARGET_DIR = "C:\wt"
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+$cu = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.4"
+$env:CUDA_PATH = $cu; $env:CUDA_PATH_V13_4 = $cu; $env:CudaToolkitDir = "$cu\"
+$env:Path = "C:\Users\arx\.cargo\bin;C:\Program Files\CMake\bin;C:\Program Files\LLVM\bin;$cu\bin\x64;$env:Path"
 ```
 
-2. Если есть папка `tests/`, запустить тесты:
+Короткий `CARGO_TARGET_DIR` обязателен: длинные пути ломают MSBuild.
 
-```bash
-.venv/Scripts/python.exe -m pytest -q
-```
+Виды проверки (поле `verify` задачи):
 
-Если `pytest` не установлен, установить его в venv: `.venv/Scripts/python.exe -m pip install pytest`.
-Тесты API используют модель `tiny`. Её нужно скачать один раз в `models/`, это разрешено.
+- `cargo_check`: `cargo check` в `rust-app/src-tauri`.
+- `cargo_test`: `cargo check`, затем `cargo test` там же. Тесты `#[ignore]` не запускаются, это нормально, но сообщи об этом.
+- `npm_build`: `npm run build` в `rust-app` (когда есть Vite, задача I1), плюс `cargo check`.
+- `manual`: автоматической проверки нет. Сделать работу, описать, что проверено и что нет, пометить задачу `blocked` с вопросом в `blocked.md` для подтверждения.
 
-3. Результат. Если тесты падают, вывести последние 30 строк вывода как есть и не отмечать задачу `done`.
-   Если тестов ещё нет (до задачи 2.2), явно написать «тестов нет, проверена только компиляция».
+Результат. Если проверка падает, вывести последние 30 строк вывода как есть и не отмечать задачу `done`.
+Первая сборка с CUDA занимает около 6 минут, не обрывай её. Запускай в фоне и дожидайся.
 
 Не угадывать результат: сообщать только то, что реально запущено.

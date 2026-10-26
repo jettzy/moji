@@ -1,0 +1,44 @@
+use std::path::PathBuf;
+
+/// DLL sherpa-onnx, которые его build.rs кладёт в каталог профиля (`target/debug`).
+const SHERPA_DLLS: &[&str] =
+    &["onnxruntime.dll", "onnxruntime_providers_shared.dll", "sherpa-onnx-c-api.dll"];
+
+fn main() {
+    tauri_build::build();
+    copy_sherpa_dlls_for_tests();
+}
+
+/// Тестовые exe лежат в `target/<профиль>/deps`, а DLL sherpa-onnx — на уровень выше.
+/// Без копии Windows загружает `onnxruntime.dll` из System32 (другая версия) и тест
+/// диаризации падает с access violation. Приложение (`target/<профиль>/*.exe`) лежит
+/// рядом с DLL и в копии не нуждается.
+/// Если DLL ещё не появились (build.rs sherpa-onnx-sys выполняется параллельно), копия
+/// сделается при следующей сборке: отсутствующий файл заставляет cargo перезапустить скрипт.
+fn copy_sherpa_dlls_for_tests() {
+    if !cfg!(windows) {
+        return;
+    }
+    let Some(out_dir) = std::env::var_os("OUT_DIR") else { return };
+    // OUT_DIR = <профиль>/build/<крейт>-<хэш>/out
+    let Some(profile_dir) = PathBuf::from(out_dir).ancestors().nth(3).map(PathBuf::from) else {
+        return;
+    };
+    let deps = profile_dir.join("deps");
+    for name in SHERPA_DLLS {
+        let src = profile_dir.join(name);
+        println!("cargo:rerun-if-changed={}", src.display());
+        if !src.is_file() || !deps.is_dir() {
+            continue;
+        }
+        let dst = deps.join(name);
+        let same = std::fs::metadata(&dst)
+            .and_then(|d| std::fs::metadata(&src).map(|s| d.len() == s.len()))
+            .unwrap_or(false);
+        if !same {
+            if let Err(e) = std::fs::copy(&src, &dst) {
+                println!("cargo:warning=не удалось скопировать {name} в deps: {e}");
+            }
+        }
+    }
+}

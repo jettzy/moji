@@ -1,6 +1,6 @@
 ﻿# Ralph loop: повторяет задачу из PLAN.md, пока все включённые задачи не готовы.
 # Запуск из корня проекта: powershell -ExecutionPolicy Bypass -File .claude\harness\ralph.ps1 -MaxIterations 20
-# Одна задача: ... -Only 2.2
+# Одна задача: ... -Only B1
 param(
     [int]$MaxIterations = 20,
     [string]$Only = ''
@@ -52,7 +52,8 @@ for ($i = 1; $i -le $MaxIterations; $i++) {
     # В headless-режиме acceptEdits не разрешает Bash, поэтому разрешаем явно нужные команды.
     $allowed = @(
         'Read', 'Edit', 'Write', 'Glob', 'Grep',
-        'Bash(.venv/Scripts/python.exe:*)', 'Bash(git:*)', 'Bash(ls:*)', 'Bash(cat:*)'
+        'Bash(git:*)', 'Bash(ls:*)', 'Bash(cat:*)',
+        'PowerShell(cargo:*)', 'PowerShell(npm:*)', 'PowerShell(git:*)'
     )
     $output = & $claudeExe -p $prompt --permission-mode acceptEdits --allowedTools $allowed 2>&1 | Out-String
     Add-Content -Encoding utf8 $logPath $output

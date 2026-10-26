@@ -1,0 +1,620 @@
+//! Действия приложения без привязки к Tauri: загрузка записи, список, вопрос, вырезка,
+//! текст расшифровки, настройки. Команды Tauri (`commands`) только вызывают эти методы,
+//! поэтому всё проверяется обычными тестами.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::audio::{self, AudioError};
+use crate::llm::answer::{self, Answer, format_time};
+use crate::llm::client::{ChatClient, DEFAULT_RETRIES, REQUEST_TIMEOUT};
+use crate::llm::models::resolve;
+use crate::llm::server::{LlamaServer, READY_TIMEOUT, ServerConfig};
+use crate::queue::pipeline::Pipeline;
+use crate::queue::{Processor, Queue, Sink};
+use crate::search::embed::{Embedder, EmbeddingIndex, cache_dir};
+use crate::search::index::{Hit, SearchIndex};
+use crate::settings::Settings;
+use crate::storage::{Meta, Status, Storage, StorageError};
+use crate::transcribe::whisper::{Device, DeviceMode, Transcript};
+
+/// Сколько найденных отрезков передаётся в ответ.
+const ASK_HITS: usize = 5;
+/// Контекст модели: хватает на несколько отрезков и вопрос.
+const LLM_CTX: u32 = 8192;
+const CLIP_TIMEOUT: Duration = Duration::from_secs(60);
+/// Сколько ждать остановки воркера при закрытии окна.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Debug)]
+pub enum ServiceError {
+    Storage(StorageError),
+    Audio(AudioError),
+    Io(std::io::Error),
+    /// Готовое сообщение для пользователя.
+    Message(String),
+}
+
+impl fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(e) => e.fmt(f),
+            Self::Audio(e) => e.fmt(f),
+            Self::Io(e) => write!(f, "ошибка файла: {e}"),
+            Self::Message(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for ServiceError {}
+
+impl From<StorageError> for ServiceError {
+    fn from(e: StorageError) -> Self {
+        Self::Storage(e)
+    }
+}
+
+impl From<AudioError> for ServiceError {
+    fn from(e: AudioError) -> Self {
+        Self::Audio(e)
+    }
+}
+
+impl From<std::io::Error> for ServiceError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+fn msg(text: &str) -> ServiceError {
+    ServiceError::Message(text.to_string())
+}
+
+/// Запись целиком для карточки.
+#[derive(Debug, Serialize)]
+pub struct Record {
+    pub meta: Meta,
+    /// `None`, пока расшифровки нет.
+    pub transcript: Option<Transcript>,
+}
+
+/// Ответ на вопрос и отрезки, на которые он опирается.
+#[derive(Debug, Serialize)]
+pub struct AskResult {
+    #[serde(flatten)]
+    pub answer: Answer,
+    pub hits: Vec<Hit>,
+    /// Устройство, на котором работает языковая модель (если она запускалась).
+    pub llm_device: Option<Device>,
+}
+
+/// Запущенный llama-server и то, с чем он запущен: смена модели или устройства его перезапускает.
+struct Llm {
+    key: (crate::llm::models::LlmChoice, DeviceMode),
+    server: LlamaServer,
+    device: Device,
+}
+
+struct Inner {
+    storage: Storage,
+    settings: Arc<Mutex<Settings>>,
+    queue: Mutex<Queue>,
+    ffmpeg: Option<PathBuf>,
+    ollama_dir: Option<PathBuf>,
+    llm: Mutex<Option<Llm>>,
+    embedder: Mutex<Option<Embedder>>,
+}
+
+/// Общее состояние приложения. Копия дёшева: внутри `Arc`.
+#[derive(Clone)]
+pub struct Service(Arc<Inner>);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Service {
+    /// Рабочая сборка: очередь обрабатывает записи конвейером ffmpeg, whisper, диаризации.
+    pub fn new(
+        storage: Storage,
+        ffmpeg: Option<PathBuf>,
+        ollama_dir: Option<PathBuf>,
+        sink: Sink,
+    ) -> Result<Self, ServiceError> {
+        let settings = Arc::new(Mutex::new(Settings::load(&storage.settings_path())));
+        let for_pipeline = settings.clone();
+        let pipeline = Pipeline::new(
+            storage.clone(),
+            ffmpeg.clone().unwrap_or_else(|| PathBuf::from(audio::FFMPEG_NAME)),
+            move || lock(&for_pipeline).pipeline(),
+        );
+        Self::with_processor(storage, settings, pipeline, ffmpeg, ollama_dir, sink)
+    }
+
+    /// Сборка с чужим обработчиком (в тестах).
+    pub fn with_processor(
+        storage: Storage,
+        settings: Arc<Mutex<Settings>>,
+        processor: impl Processor,
+        ffmpeg: Option<PathBuf>,
+        ollama_dir: Option<PathBuf>,
+        sink: Sink,
+    ) -> Result<Self, ServiceError> {
+        let queue = Queue::start(storage.clone(), processor, sink)?;
+        Ok(Self(Arc::new(Inner {
+            storage,
+            settings,
+            queue: Mutex::new(queue),
+            ffmpeg,
+            ollama_dir,
+            llm: Mutex::new(None),
+            embedder: Mutex::new(None),
+        })))
+    }
+
+    pub fn storage(&self) -> &Storage {
+        &self.0.storage
+    }
+
+    // ---- записи ----
+
+    /// Принимает файл: копирует в папку записи и ставит в очередь.
+    pub fn upload(&self, path: &Path) -> Result<Meta, ServiceError> {
+        if self.0.ffmpeg.is_none() {
+            return Err(AudioError::FfmpegNotFound.into());
+        }
+        if !path.is_file() {
+            return Err(ServiceError::Message(format!("файл не найден: {}", path.display())));
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| msg("не удалось прочитать имя файла"))?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let settings = lock(&self.0.settings).clone();
+        let st = &self.0.storage;
+        let meta = st.create(name, &settings.whisper_model, settings.language.as_deref())?;
+        let copied = st
+            .source_path(&meta.id, ext)
+            .map_err(ServiceError::from)
+            .and_then(|dest| std::fs::copy(path, dest).map(|_| ()).map_err(Into::into));
+        if let Err(e) = copied {
+            let _ = st.delete(&meta.id);
+            return Err(e);
+        }
+        lock(&self.0.queue).enqueue(&meta.id)?;
+        tracing::info!(id = %meta.id, name, "запись принята");
+        Ok(st.read_meta(&meta.id)?)
+    }
+
+    pub fn list(&self) -> Result<Vec<Meta>, ServiceError> {
+        Ok(self.0.storage.list()?)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Record, ServiceError> {
+        let meta = self.0.storage.read_meta(id)?;
+        let transcript = match self.0.storage.read_transcript(id) {
+            Ok(t) => Some(t),
+            Err(StorageError::NotFound(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Record { meta, transcript })
+    }
+
+    /// Удаляет запись. Ту, что обрабатывается, сначала нужно отменить.
+    pub fn delete(&self, id: &str) -> Result<(), ServiceError> {
+        let meta = self.0.storage.read_meta(id)?;
+        if meta.status == Status::Processing {
+            return Err(msg("Запись сейчас обрабатывается. Сначала отмените обработку."));
+        }
+        lock(&self.0.queue).cancel(id)?;
+        self.0.storage.delete(id)?;
+        tracing::info!(%id, "запись удалена");
+        Ok(())
+    }
+
+    pub fn cancel(&self, id: &str) -> Result<(), ServiceError> {
+        self.0.storage.read_meta(id)?;
+        lock(&self.0.queue).cancel(id)?;
+        Ok(())
+    }
+
+    /// Очередь по порядку обработки: сначала текущая запись.
+    pub fn queue_snapshot(&self) -> Vec<String> {
+        lock(&self.0.queue).snapshot()
+    }
+
+    // ---- текст ----
+
+    pub fn transcript_txt(&self, id: &str) -> Result<String, ServiceError> {
+        let meta = self.0.storage.read_meta(id)?;
+        let transcript = self
+            .0
+            .storage
+            .read_transcript(id)
+            .map_err(|_| msg("Расшифровки ещё нет."))?;
+        Ok(format_transcript(&meta.name, &transcript))
+    }
+
+    // ---- аудио ----
+
+    /// Вырезает отрезок записи в файл. Без `dest` файл кладётся в `clips/` папки записи.
+    /// `format`: `wav` или `mp3`. Возвращает путь к файлу.
+    pub fn clip(
+        &self,
+        id: &str,
+        start_ms: u64,
+        end_ms: u64,
+        format: &str,
+        dest: Option<&Path>,
+    ) -> Result<PathBuf, ServiceError> {
+        let ffmpeg = self.0.ffmpeg.as_deref().ok_or(AudioError::FfmpegNotFound)?;
+        let dir = self.0.storage.record_dir(id)?;
+        let source = crate::queue::pipeline::find_source(&dir)
+            .ok_or_else(|| msg("Исходный файл записи не найден."))?;
+        let out = match dest {
+            Some(p) => p.to_path_buf(),
+            None => {
+                let clips = dir.join("clips");
+                std::fs::create_dir_all(&clips)?;
+                let ext = format.to_ascii_lowercase();
+                clips.join(format!("{start_ms}-{end_ms}.{ext}"))
+            }
+        };
+        audio::clip(
+            ffmpeg,
+            &source,
+            start_ms as f64 / 1000.0,
+            end_ms as f64 / 1000.0,
+            &out,
+            CLIP_TIMEOUT,
+        )?;
+        Ok(out)
+    }
+
+    // ---- настройки ----
+
+    pub fn get_settings(&self) -> Settings {
+        lock(&self.0.settings).clone()
+    }
+
+    /// Проверяет и сохраняет настройки. Применяются к следующей записи и следующему вопросу.
+    pub fn set_settings(&self, new: Settings) -> Result<Settings, ServiceError> {
+        new.validate().map_err(ServiceError::Message)?;
+        new.save(&self.0.storage.settings_path())?;
+        *lock(&self.0.settings) = new.clone();
+        tracing::info!("настройки сохранены");
+        Ok(new)
+    }
+
+    // ---- вопросы ----
+
+    /// Отвечает на вопрос по записи: гибридный поиск, затем языковая модель.
+    /// Если модель недоступна, ответ собирается из найденных фраз (`llm_error` объясняет почему).
+    pub fn ask(&self, id: &str, question: &str) -> Result<AskResult, ServiceError> {
+        let question = question.trim();
+        if question.is_empty() {
+            return Err(msg("Введите вопрос."));
+        }
+        let meta = self.0.storage.read_meta(id)?;
+        if meta.status != Status::Done {
+            return Err(msg("Запись ещё не расшифрована."));
+        }
+        let transcript = self.0.storage.read_transcript(id)?;
+        let record_dir = self.0.storage.record_dir(id)?;
+
+        let mut index = SearchIndex::new(transcript.segments);
+        let mut embedder = lock(&self.0.embedder);
+        if embedder.is_none() {
+            match Embedder::new(&cache_dir(&self.0.storage.models_dir())) {
+                Ok(e) => *embedder = Some(e),
+                Err(e) => tracing::warn!("смысловой поиск недоступен, ищем по словам: {e}"),
+            }
+        }
+        let stored = EmbeddingIndex::load(&record_dir).ok().flatten();
+        let built = match (stored, embedder.as_mut()) {
+            (Some(i), _) => Some(i),
+            (None, Some(e)) => index.build_embeddings(e).ok().inspect(|i| {
+                if let Err(err) = i.save(&record_dir) {
+                    tracing::warn!("индекс эмбеддингов не сохранён: {err}");
+                }
+            }),
+            (None, None) => None,
+        };
+        index = index.with_embeddings(built);
+
+        let hits = index.search(question, ASK_HITS, embedder.as_mut(), &HashMap::new());
+        drop(embedder);
+        if hits.is_empty() {
+            return Ok(AskResult {
+                answer: answer::answer(question, &hits, None),
+                hits,
+                llm_device: None,
+            });
+        }
+
+        let (client, llm_device, llm_error) = match self.ensure_llm() {
+            Ok((url, device)) => {
+                (Some(ChatClient::new(&url, REQUEST_TIMEOUT, DEFAULT_RETRIES)), Some(device), None)
+            }
+            Err(e) => (None, None, Some(e)),
+        };
+        let mut answer = answer::answer(question, &hits, client.as_ref());
+        if answer.llm_error.is_none() {
+            answer.llm_error = llm_error;
+        }
+        Ok(AskResult { answer, hits, llm_device })
+    }
+
+    /// Запускает llama-server, если он ещё не запущен с текущими настройками.
+    /// Возвращает адрес и устройство или текст, почему модель недоступна.
+    fn ensure_llm(&self) -> Result<(String, Device), String> {
+        let settings = lock(&self.0.settings).clone();
+        let key = (settings.llm.clone(), settings.device);
+        let mut slot = lock(&self.0.llm);
+        if let Some(llm) = slot.as_mut() {
+            if llm.key == key && llm.server.is_running() {
+                return Ok((llm.server.base_url(), llm.device));
+            }
+        }
+        // Смена модели или упавший процесс: старый сервер останавливается до запуска нового.
+        *slot = None;
+
+        let model = resolve(&settings.llm, &self.0.storage.models_dir(), self.0.ollama_dir.as_deref())
+            .map_err(|e| format!("языковая модель не готова: {e}"))?;
+        let cfg = ServerConfig {
+            model,
+            ctx_size: LLM_CTX,
+            log_dir: self.0.storage.root().to_path_buf(),
+        };
+        let (server, build) = LlamaServer::start_by_device(
+            &self.0.storage.llama_dir(),
+            settings.device,
+            &cfg,
+            READY_TIMEOUT,
+        )
+        .map_err(|e| format!("языковая модель не запустилась: {e}"))?;
+        tracing::info!(?build, "llama-server запущен");
+        let device = match build {
+            crate::llm::server::Build::Cuda => Device::Gpu,
+            crate::llm::server::Build::Cpu => Device::Cpu,
+        };
+        let url = server.base_url();
+        *slot = Some(Llm { key, server, device });
+        Ok((url, device))
+    }
+
+    /// Останавливает llama-server (закрытие окна, смена настроек).
+    pub fn stop_llm(&self) {
+        *lock(&self.0.llm) = None;
+    }
+
+    /// Закрытие окна: отменяет текущую запись (статус «прервано»), останавливает очередь и
+    /// llama-server. Ждёт воркер не дольше `SHUTDOWN_WAIT`.
+    pub fn shutdown(&self) {
+        if !lock(&self.0.queue).shutdown_within(SHUTDOWN_WAIT) {
+            tracing::warn!("обработка не остановилась за {SHUTDOWN_WAIT:?}, запись помечена прерванной");
+        }
+        self.stop_llm();
+        tracing::info!("приложение остановлено");
+    }
+}
+
+/// Текст для сохранения: «[м:сс] Говорящий N: фраза». Номера говорящих с единицы.
+pub fn format_transcript(title: &str, t: &Transcript) -> String {
+    let mut out = format!("{title}\n\n");
+    for seg in &t.segments {
+        out.push_str(&format!("[{}] ", format_time(seg.start_ms)));
+        if let Some(s) = seg.speaker {
+            out.push_str(&format!("Говорящий {}: ", s + 1));
+        }
+        out.push_str(&seg.text);
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue::{JobError, ProgressFn};
+    use crate::transcribe::whisper::Segment;
+    use std::sync::atomic::AtomicBool;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("service-test-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Обработчик: пишет готовую расшифровку или ждёт отмены (для имени `block`).
+    struct Fake {
+        storage: Storage,
+    }
+    impl Processor for Fake {
+        fn process(
+        &mut self,
+        meta: &Meta,
+        cancel: &Arc<AtomicBool>,
+        _progress: &ProgressFn,
+    ) -> Result<(), JobError> {
+            if meta.name.starts_with("block") {
+                while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return Err(JobError::Cancelled);
+            }
+            let t = transcript();
+            self.storage.write_transcript(&meta.id, &t).map_err(|e| JobError::Failed(e.to_string()))
+        }
+    }
+
+    fn seg(start_ms: u64, end_ms: u64, text: &str, speaker: Option<u32>) -> Segment {
+        Segment { start_ms, end_ms, text: text.into(), speaker }
+    }
+
+    fn transcript() -> Transcript {
+        Transcript {
+            language: Some("ru".into()),
+            segments: vec![
+                seg(0, 5_000, "Сегодня обсудим бюджет проекта.", Some(0)),
+                seg(65_000, 70_000, "Дедлайн перенесли на пятницу.", Some(1)),
+            ],
+        }
+    }
+
+    fn service(dir: &TempDir, ffmpeg: Option<PathBuf>) -> Service {
+        let st = Storage::open(&dir.0).unwrap();
+        Service::with_processor(
+            st.clone(),
+            Arc::new(Mutex::new(Settings::default())),
+            Fake { storage: st },
+            ffmpeg,
+            None,
+            crate::queue::no_events(),
+        )
+        .unwrap()
+    }
+
+    fn wait_status(svc: &Service, id: &str, want: Status) {
+        for _ in 0..400 {
+            if svc.storage().read_meta(id).unwrap().status == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("запись {id} не стала {want:?}");
+    }
+
+    fn input_file(dir: &TempDir, name: &str) -> PathBuf {
+        let p = dir.0.join(name);
+        std::fs::write(&p, b"audio").unwrap();
+        p
+    }
+
+    #[test]
+    fn upload_copies_source_and_queue_finishes_it() {
+        let dir = TempDir::new("upload");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let file = input_file(&dir, "Встреча.M4A");
+        let meta = svc.upload(&file).unwrap();
+        assert_eq!(meta.name, "Встреча.M4A");
+        assert_eq!(meta.model, "small");
+        assert_eq!(meta.language.as_deref(), Some("ru"));
+        let source = svc.storage().source_path(&meta.id, "m4a").unwrap();
+        assert_eq!(std::fs::read(source).unwrap(), b"audio");
+        wait_status(&svc, &meta.id, Status::Done);
+        let rec = svc.get(&meta.id).unwrap();
+        assert_eq!(rec.transcript.unwrap().segments.len(), 2);
+        assert_eq!(svc.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upload_without_ffmpeg_or_file_is_refused_and_leaves_nothing() {
+        let dir = TempDir::new("upload-bad");
+        let file = input_file(&dir, "a.wav");
+        let no_ffmpeg = service(&dir, None);
+        assert!(no_ffmpeg.upload(&file).unwrap_err().to_string().contains("ffmpeg не найден"));
+        let svc = service(&dir, Some("ffmpeg".into()));
+        assert!(svc.upload(&dir.0.join("нет.wav")).unwrap_err().to_string().contains("не найден"));
+        assert!(svc.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_refuses_processing_and_removes_finished() {
+        let dir = TempDir::new("delete");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let busy = svc.upload(&input_file(&dir, "block.wav")).unwrap();
+        wait_status(&svc, &busy.id, Status::Processing);
+        let err = svc.delete(&busy.id).unwrap_err().to_string();
+        assert!(err.contains("обрабатывается"), "{err}");
+        svc.cancel(&busy.id).unwrap();
+        wait_status(&svc, &busy.id, Status::Interrupted);
+        svc.delete(&busy.id).unwrap();
+        assert!(svc.get(&busy.id).is_err());
+    }
+
+    #[test]
+    fn transcript_text_has_times_and_speakers() {
+        let dir = TempDir::new("txt");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        let txt = svc.transcript_txt(&meta.id).unwrap();
+        assert_eq!(
+            txt,
+            "a.wav\n\n[0:00] Говорящий 1: Сегодня обсудим бюджет проекта.\n\
+             [1:05] Говорящий 2: Дедлайн перенесли на пятницу.\n"
+        );
+        assert!(svc.transcript_txt("нет-такой").is_err());
+    }
+
+    #[test]
+    fn transcript_without_speakers_has_no_labels() {
+        let t = Transcript { language: None, segments: vec![seg(3_000, 4_000, "привет", None)] };
+        assert_eq!(format_transcript("x", &t), "x\n\n[0:03] привет\n");
+    }
+
+    #[test]
+    fn settings_are_validated_saved_and_applied() {
+        let dir = TempDir::new("settings");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let bad = Settings { whisper_model: "нет".into(), ..Settings::default() };
+        assert!(svc.set_settings(bad).is_err());
+        assert_eq!(svc.get_settings(), Settings::default());
+        let tiny = Settings { whisper_model: "tiny".into(), ..Settings::default() };
+        svc.set_settings(tiny.clone()).unwrap();
+        assert_eq!(Settings::load(&svc.storage().settings_path()), tiny);
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        assert_eq!(meta.model, "tiny", "новая запись берёт модель из настроек");
+    }
+
+    #[test]
+    fn ask_requires_done_record_and_question() {
+        let dir = TempDir::new("ask");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        assert!(svc.ask("нет-такой", "что").is_err());
+        let busy = svc.upload(&input_file(&dir, "block.wav")).unwrap();
+        wait_status(&svc, &busy.id, Status::Processing);
+        assert!(svc.ask(&busy.id, "что").unwrap_err().to_string().contains("не расшифрована"));
+        assert!(svc.ask(&busy.id, "  ").unwrap_err().to_string().contains("вопрос"));
+        svc.shutdown();
+    }
+
+    #[test]
+    fn shutdown_interrupts_current_record_and_keeps_queued_ones() {
+        let dir = TempDir::new("shutdown");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let busy = svc.upload(&input_file(&dir, "block.wav")).unwrap();
+        let waiting = svc.upload(&input_file(&dir, "b.wav")).unwrap();
+        wait_status(&svc, &busy.id, Status::Processing);
+        svc.shutdown();
+        assert_eq!(svc.storage().read_meta(&busy.id).unwrap().status, Status::Interrupted);
+        assert_eq!(svc.storage().read_meta(&waiting.id).unwrap().status, Status::Queued);
+    }
+
+    #[test]
+    fn clip_without_ffmpeg_or_source_fails_clearly() {
+        let dir = TempDir::new("clip");
+        let no_ffmpeg = service(&dir, None);
+        assert!(no_ffmpeg.clip("x", 0, 1000, "wav", None).unwrap_err().to_string().contains("ffmpeg"));
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let meta = svc.storage().create("a", "tiny", None).unwrap();
+        let err = svc.clip(&meta.id, 0, 1000, "wav", None).unwrap_err().to_string();
+        assert!(err.contains("Исходный файл"), "{err}");
+    }
+}

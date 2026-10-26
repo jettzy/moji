@@ -26,6 +26,20 @@ npm install
 npm run tauri dev
 ```
 
+## Установщик (Windows)
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\wt"
+cd rust-app\src-tauri
+cargo build --release
+cd ..\..
+.\scripts\stage-runtime.ps1            # ffmpeg (LGPL), DLL sherpa-onnx, CUDA, VC++ в src-tauri/runtime
+cd rust-app
+npm run tauri build -- --bundles nsis
+```
+
+Установщик появится в `C:\wt\release\bundle\nsis\`. Он ставится без прав администратора и кладёт рядом с exe всё из `src-tauri/runtime/`. Модели, `llama-server`, языковая модель и библиотеки CUDA (cuBLAS, 550 МБ) в установщик не входят: приложение скачивает их при первом запуске (экран «Подготовка к работе»). Без CUDA exe запускается и считает на процессоре. Положить cuBLAS в установщик можно ключом `-WithCuda` у скрипта. CPU-сборка без CUDA совсем: `cargo build --release --no-default-features`.
+
 ## Что где лежит
 
 - `rust-app/` — приложение (`src-tauri/` — Rust, `src/` — интерфейс).

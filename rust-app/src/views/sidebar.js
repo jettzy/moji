@@ -2,6 +2,7 @@
 
 import { h, clear, formatDate, formatDuration, STATUS_TEXT, STAGE_TEXT } from "../ui.js";
 import { icon } from "../icons.js";
+import brandIcon from "../../src-tauri/icons-source/icon.svg?url";
 import { get } from "../state.js";
 import { actions } from "../actions.js";
 
@@ -56,7 +57,7 @@ export function renderSidebar(root) {
       "div.sidebar__head",
       null,
       h("button.sidebar__brand", { type: "button", onclick: actions.home },
-        h("span.brand-mark", null, icon("musical-note", 18)),
+        h("img.brand-mark", { src: brandIcon, alt: "", width: 32, height: 32 }),
         h("span.t-title-20", null, "Расшифровка"),
       ),
       h("button.btn.btn--icon", { type: "button", "aria-label": "Настройки", title: "Настройки", onclick: actions.settings }, icon("gear", 22)),

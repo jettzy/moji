@@ -290,3 +290,4 @@ h1, h2, h3, p { margin: 0; }
 .setup-warn { display: flex; gap: var(--ui-space-10); padding: var(--ui-space-12) var(--ui-space-16); border-radius: var(--ui-radius-14); background: var(--accent-yellow-background); color: var(--primary-90); }
 .setup-note:empty { display: none; }
 .empty__actions { display: flex; gap: var(--ui-space-8); flex-wrap: wrap; justify-content: center; }
+img.brand-mark { background: none; border-radius: 0; }

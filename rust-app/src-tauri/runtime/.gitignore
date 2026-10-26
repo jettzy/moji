@@ -1,0 +1,4 @@
+# Сюда scripts/stage-runtime.ps1 кладёт ffmpeg.exe и DLL для установщика. В git не храним.
+*
+!.gitignore
+!README.md

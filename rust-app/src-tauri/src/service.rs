@@ -318,6 +318,22 @@ impl Service {
         Ok(export::to_txt(&meta.name, &transcript, &meta.speaker_names))
     }
 
+    /// Переименовывает запись. Имя очищается от лишних пробелов; пустое и длиннее 200 знаков отклоняется.
+    pub fn rename(&self, id: &str, name: &str) -> Result<Meta, ServiceError> {
+        const MAX_LEN: usize = 200;
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            return Err(msg("Название не может быть пустым."));
+        }
+        if name.chars().count() > MAX_LEN {
+            return Err(msg("Название слишком длинное: не больше 200 знаков."));
+        }
+        let mut meta = self.0.storage.read_meta(id)?;
+        meta.name = name;
+        self.0.storage.write_meta(&meta)?;
+        Ok(meta)
+    }
+
     /// Сохраняет имена говорящих (`names[i]` — для говорящего `i`). Пустые хвосты отбрасываются.
     pub fn set_speaker_names(&self, id: &str, names: Vec<String>) -> Result<Meta, ServiceError> {
         const MAX_NAMES: usize = 64;
@@ -846,6 +862,22 @@ mod tests {
 [0:00]"));
         assert!(svc.export_transcript(&meta.id, "doc", &dir.0.join("x")).is_err());
         assert!(!dir.0.join("out.tmp-export").exists());
+    }
+
+    #[test]
+    fn rename_trims_validates_and_persists() {
+        let dir = TempDir::new("rename");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        let renamed = svc.rename(&meta.id, "  Планёрка 
+ 26 октября ").unwrap();
+        assert_eq!(renamed.name, "Планёрка 26 октября");
+        assert_eq!(svc.get(&meta.id).unwrap().meta.name, "Планёрка 26 октября");
+        assert!(svc.rename(&meta.id, "   ").unwrap_err().to_string().contains("пустым"));
+        assert!(svc.rename(&meta.id, &"я".repeat(201)).unwrap_err().to_string().contains("длинное"));
+        assert!(svc.rename("нет-такой", "x").is_err());
+        assert_eq!(svc.get(&meta.id).unwrap().meta.name, "Планёрка 26 октября");
     }
 
     #[test]

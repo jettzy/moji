@@ -19,6 +19,7 @@ import musicalNote from "./lucide/music.svg?raw";
 import pause from "./lucide/pause.svg?raw";
 import person from "./lucide/user.svg?raw";
 import play from "./lucide/play.svg?raw";
+import pencil from "./lucide/pencil.svg?raw";
 import plus from "./lucide/plus.svg?raw";
 import scissors from "./lucide/scissors.svg?raw";
 import sparkles from "./lucide/sparkles.svg?raw";
@@ -45,6 +46,7 @@ const ICONS = {
   pause,
   person,
   play,
+  pencil,
   plus,
   scissors,
   sparkles,

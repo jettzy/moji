@@ -1,6 +1,6 @@
 // Действия пользователя: меняют состояние и вызывают бэкенд. Экраны только рисуют.
 
-import { api, pickFile, pickSavePath } from "./api.js";
+import { api, pickFiles, pickSavePath } from "./api.js";
 import { get, set } from "./state.js";
 import { T } from "./strings.js";
 import { confirmDialog } from "./ui.js";
@@ -48,8 +48,39 @@ export const actions = {
 
   async pickAndUpload() {
     await guard(async () => {
-      const path = await pickFile();
-      if (path) await actions.upload(path);
+      const paths = await pickFiles();
+      if (paths.length) await actions.uploadMany(paths);
+    });
+  },
+
+  /** Добавляет несколько файлов по очереди. Ошибка одного не мешает остальным: в конце сообщаем, какие не добавились. */
+  async uploadMany(paths) {
+    const failed = [];
+    let added = 0;
+    for (const path of paths) {
+      try {
+        await api.upload(path);
+        added += 1;
+      } catch (e) {
+        failed.push(`${String(path).split(/[\\/]/).pop()} (${e?.message ?? e})`);
+      }
+    }
+    await guard(async () => {
+      await refreshList();
+      set({ view: "home", selectedId: null, current: null });
+    });
+    if (failed.length) notify(T.files.uploadFailed(failed.join(", ")));
+    else if (added > 1) notify(T.files.uploadedMany(added));
+  },
+
+  /** Переименовывает запись. Открытая запись и список обновляются на месте. Возвращает новое имя или `undefined`. */
+  renameRecord(id, name) {
+    return guard(async () => {
+      const meta = await api.renameRecord(id, name);
+      const current = get().current;
+      if (current?.meta.id === id) current.meta.name = meta.name;
+      set({ records: get().records.map((r) => (r.id === id ? { ...r, name: meta.name } : r)) });
+      return meta.name;
     });
   },
 

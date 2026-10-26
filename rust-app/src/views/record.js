@@ -37,6 +37,38 @@ function stateCard(meta, progress) {
 /** Определение говорящих включено в настройках (до загрузки настроек считаем, что включено). */
 const diarizeOn = () => get().settings?.diarize ?? true;
 
+/** Название записи с кнопкой «Переименовать»: поле открывается на месте, Enter сохраняет, Esc отменяет. */
+function titleBlock(meta) {
+  const title = h("h1.t-title-24.record-title", null, meta.name);
+  const edit = h("button.btn.btn--icon.btn--tiny.record-title__edit", { type: "button", "aria-label": T.record.rename, title: T.record.rename }, icon("pencil", 16));
+  const row = h("div.record-title-row", null, title, edit);
+
+  edit.addEventListener("click", () => {
+    const input = h("input.field.record-title__input.t-title-24", { type: "text", value: title.textContent, maxlength: 200, "aria-label": T.record.renameLabel });
+    let finished = false;
+    const finish = async (save) => {
+      if (finished) return;
+      finished = true;
+      const next = input.value.trim();
+      if (save && next && next !== title.textContent) {
+        const name = await actions.renameRecord(meta.id, next);
+        if (name) title.textContent = name;
+      }
+      row.replaceChildren(title, edit);
+      edit.focus();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(true);
+      else if (e.key === "Escape") finish(false);
+    });
+    input.addEventListener("blur", () => finish(true));
+    row.replaceChildren(input);
+    input.focus();
+    input.select();
+  });
+  return row;
+}
+
 function header(meta, extra) {
   const chips = [
     h("span.chip", null, formatDate(meta.created_at)),
@@ -50,7 +82,7 @@ function header(meta, extra) {
     "div.record-head",
     null,
     h("div.record-head__text", null,
-      h("h1.t-title-24.record-title", null, meta.name),
+      titleBlock(meta),
       h("div.record-head__meta.t-subtitle", null, chips),
     ),
     h("div.record-head__actions", null,

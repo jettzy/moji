@@ -19,6 +19,8 @@ const state = {
   setupProgress: {},
   /** Вопросы и ответы по id записи. */
   chats: {},
+  /** Строка поиска по списку записей. */
+  query: "",
 };
 
 const subscribers = new Set();

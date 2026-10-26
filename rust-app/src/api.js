@@ -27,6 +27,7 @@ export const api = {
   setupStatus: () => call("setup_status"),
   setupInstall: (ids) => call("setup_install", { ids }),
   setupCancel: () => call("setup_cancel"),
+  renameRecord: (id, name) => call("rename_record", { id, name }),
   setSpeakerNames: (id, names) => call("set_speaker_names", { id, names }),
   exportTranscript: (id, format, dest) => call("export_transcript", { id, format, dest }),
   transcriptTxt: (id) => call("transcript_txt", { id }),
@@ -49,25 +50,25 @@ export async function listenDrop(handler) {
 }
 
 /**
- * Выбор файла для загрузки. Возвращает путь или `null`, если пользователь отказался.
+ * Выбор файлов для загрузки. Возвращает массив путей (пустой, если пользователь отказался).
  * В браузере (заглушка) путём служит имя файла.
  */
-export async function pickFile() {
+export async function pickFiles() {
   if (inTauri) {
     const dialog = tauri.dialog;
     if (!dialog?.open) {
       throw T.files.pickUnavailable;
     }
     const picked = await dialog.open({
-      multiple: false,
+      multiple: true,
       filters: [{ name: T.files.mediaFilter, extensions: ["mp3", "wav", "m4a", "ogg", "flac", "aac", "mp4", "mkv", "webm"] }],
     });
-    return picked ?? null;
+    return picked == null ? [] : Array.isArray(picked) ? picked : [picked];
   }
   return new Promise((resolve) => {
-    const input = Object.assign(document.createElement("input"), { type: "file", accept: "audio/*,video/*" });
-    input.addEventListener("change", () => resolve(input.files[0]?.name ?? null));
-    input.addEventListener("cancel", () => resolve(null));
+    const input = Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: "audio/*,video/*" });
+    input.addEventListener("change", () => resolve([...input.files].map((f) => f.name)));
+    input.addEventListener("cancel", () => resolve([]));
     input.click();
   });
 }

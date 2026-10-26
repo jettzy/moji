@@ -154,6 +154,13 @@ const handlers = {
     records.unshift(meta);
     return meta;
   },
+  async rename_record({ id, name }) {
+    const r = find(id);
+    const next = String(name).split(/\s+/).filter(Boolean).join(" ");
+    if (!next) throw new Error("Название не может быть пустым.");
+    r.name = next;
+    return { ...r };
+  },
   async delete({ id }) {
     records.splice(records.indexOf(find(id)), 1);
   },

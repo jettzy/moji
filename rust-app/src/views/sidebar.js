@@ -3,7 +3,7 @@
 import { h, clear, formatDate, formatDuration, STATUS_TEXT, STAGE_TEXT } from "../ui.js";
 import { icon } from "../icons.js";
 import brandSvg from "../../src-tauri/icons-source/icon.svg?raw";
-import { get } from "../state.js";
+import { get, set } from "../state.js";
 import { actions } from "../actions.js";
 import { T } from "../strings.js";
 
@@ -42,28 +42,46 @@ function item(meta, state) {
 }
 
 let signature = "";
+let skeleton = null;
 
-/** Список пересобирается только при изменении состава или выбора; ход обработки правит текст на месте. */
-export function renderSidebar(root) {
-  const state = get();
-  const next = JSON.stringify([state.view, state.selectedId, state.records.map((r) => [r.id, r.name, r.status, r.created_at])]);
-  if (next === signature) {
-    for (const meta of state.records) {
-      const el = root.querySelector(`.item__line[data-id="${meta.id}"]`);
-      const text = el && lineText(meta, state.progress[meta.id]);
-      if (el && el.textContent !== text) el.textContent = text;
-    }
-    return;
-  }
-  signature = next;
-  const running = state.records.filter((r) => r.status === "processing" || r.status === "queued");
-  const rest = state.records.filter((r) => r.status !== "processing" && r.status !== "queued");
+/** Для поиска: без регистра, «ё» как «е». */
+const normalize = (text) => String(text).toLocaleLowerCase("ru").replaceAll("ё", "е");
 
-  clear(root);
-  root.append(
-    h(
-      "div.sidebar__head",
-      null,
+/** Шапка, кнопка добавления и поле поиска создаются один раз, чтобы поле не теряло фокус при вводе. */
+function buildSkeleton(root) {
+  const input = h("input.field.search__input", {
+    type: "search",
+    placeholder: T.nav.searchPlaceholder,
+    "aria-label": T.nav.searchLabel,
+    autocomplete: "off",
+    oninput: (e) => set({ query: e.target.value }),
+    onkeydown: (e) => {
+      if (e.key === "Escape" && input.value) {
+        e.preventDefault();
+        input.value = "";
+        set({ query: "" });
+      }
+    },
+  });
+  const clearBtn = h("button.btn.btn--icon.btn--tiny.search__clear", {
+    type: "button",
+    hidden: true,
+    "aria-label": T.nav.searchClear,
+    title: T.nav.searchClear,
+    onclick: () => {
+      input.value = "";
+      set({ query: "" });
+      input.focus();
+    },
+  }, icon("x", 16));
+  const search = h("div.sidebar__search", { hidden: true },
+    h("span.search__icon", null, icon("magnifying-glass", 18)),
+    input,
+    clearBtn,
+  );
+  const list = h("div.sidebar__list");
+  clear(root).append(
+    h("div.sidebar__head", null,
       h("button.sidebar__brand", { type: "button", onclick: actions.home },
         brandMark(),
         h("span.t-title-20", null, T.app),
@@ -73,9 +91,41 @@ export function renderSidebar(root) {
     h("div.sidebar__add", null,
       h("button.btn.btn--primary.btn--block", { type: "button", onclick: actions.pickAndUpload }, icon("plus", 20), T.nav.addRecord),
     ),
+    search,
+    list,
   );
+  return { search, input, clearBtn, list };
+}
 
-  const list = h("div.sidebar__list");
+/** Список пересобирается только при изменении состава, выбора или запроса; ход обработки правит текст на месте. */
+export function renderSidebar(root) {
+  const state = get();
+  if (!skeleton || !root.contains(skeleton.list)) {
+    skeleton = buildSkeleton(root);
+    signature = "";
+  }
+  const query = normalize(state.query.trim());
+  const next = JSON.stringify([state.view, state.selectedId, query, state.records.map((r) => [r.id, r.name, r.status, r.created_at])]);
+  if (next === signature) {
+    for (const meta of state.records) {
+      const el = root.querySelector(`.item__line[data-id="${meta.id}"]`);
+      const text = el && lineText(meta, state.progress[meta.id]);
+      if (el && el.textContent !== text) el.textContent = text;
+    }
+    return;
+  }
+  signature = next;
+
+  const { search, input, clearBtn, list } = skeleton;
+  search.hidden = !state.records.length;
+  if (input.value !== state.query) input.value = state.query;
+  clearBtn.hidden = !state.query;
+
+  const shown = query ? state.records.filter((r) => normalize(r.name).includes(query)) : state.records;
+  const running = shown.filter((r) => r.status === "processing" || r.status === "queued");
+  const rest = shown.filter((r) => r.status !== "processing" && r.status !== "queued");
+
+  clear(list);
   if (running.length) {
     list.append(h("div.list-title.t-caption", null, T.nav.inProgress), ...running.map((m) => item(m, state)));
   }
@@ -84,6 +134,7 @@ export function renderSidebar(root) {
   }
   if (!state.records.length) {
     list.append(h("p.muted.t-subtitle.sidebar__empty", null, T.nav.noRecords));
+  } else if (!shown.length) {
+    list.append(h("p.muted.t-subtitle.sidebar__empty", { role: "status" }, T.nav.noResults(state.query.trim())));
   }
-  root.append(list);
 }

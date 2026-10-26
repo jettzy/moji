@@ -47,7 +47,7 @@ function renderNotice() {
 // Перерисовывается только затронутая часть: список, главная область или уведомление.
 subscribe((keys) => {
   const has = (...names) => names.some((n) => keys.includes(n));
-  if (has("records", "selectedId", "view", "progress")) renderSidebar(sidebar);
+  if (has("records", "selectedId", "view", "progress", "query")) renderSidebar(sidebar);
   if (has("view", "selectedId", "current")) mountMain();
   else if (has("records", "progress", "setup", "setupProgress")) mounted?.update?.(keys);
   if (has("notice")) renderNotice();
@@ -59,7 +59,7 @@ async function start() {
   await listen("state", actions.onState);
   await listen("progress", actions.onProgress);
   await listen("setup", actions.onSetup);
-  await listenDrop((paths) => paths[0] && actions.upload(paths[0]));
+  await listenDrop((paths) => paths.length && actions.uploadMany(paths));
   try {
     set({ records: await api.list() });
     await actions.setupBoot();

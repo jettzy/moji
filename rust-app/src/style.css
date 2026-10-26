@@ -79,6 +79,13 @@ h1, h2, h3, p { margin: 0; }
 .brand-mark stop { stop-color: var(--accent-blue); }
 .brand-mark g[fill="#4c92de"] { fill: var(--accent-blue); }
 .sidebar__add { padding: 0 var(--ui-space-16) var(--ui-space-12); }
+.sidebar__search { position: relative; padding: 0 var(--ui-space-16) var(--ui-space-8); }
+.sidebar__search[hidden] { display: none; }
+.sidebar__search .search__input { width: 100%; height: var(--h-md); padding-left: calc(var(--ui-space-32) + var(--ui-space-8)); padding-right: calc(var(--ui-space-32) + var(--ui-space-4)); }
+.search__input::-webkit-search-cancel-button { display: none; }
+.search__icon { position: absolute; left: calc(var(--ui-space-16) + var(--ui-space-12)); top: 9px; display: grid; color: var(--primary-50); pointer-events: none; }
+.search__clear[hidden] { display: none; }
+.search__clear { position: absolute; right: calc(var(--ui-space-16) + var(--ui-space-4)); top: 4px; }
 .sidebar__list { flex: 1; overflow-y: auto; padding: 0 var(--ui-space-8) var(--ui-space-16); }
 .sidebar__empty { padding: var(--ui-space-16) var(--ui-space-12); }
 .list-title { padding: var(--ui-space-16) var(--ui-space-8) var(--ui-space-6); color: var(--primary-60); }
@@ -244,6 +251,9 @@ h1, h2, h3, p { margin: 0; }
 .record-head__meta { display: flex; flex-wrap: wrap; gap: var(--ui-space-8); margin-top: var(--ui-space-12); }
 .record-head__actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-8); }
 .record-title { overflow-wrap: anywhere; }
+.record-title-row { display: flex; align-items: center; gap: var(--ui-space-8); min-width: 0; }
+.record-title__edit { flex: none; color: var(--primary-60); }
+.record-title__input { flex: 1; min-width: 0; height: var(--h-lg); font-weight: var(--ui-title-24-font-weight); }
 
 .player { display: flex; align-items: center; gap: var(--ui-space-14); padding: var(--ui-space-12) var(--ui-space-16); border-radius: var(--r-card); background: var(--card); }
 .player__play { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent-blue); color: var(--background); transition: transform .1s; }

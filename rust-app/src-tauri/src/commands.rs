@@ -88,6 +88,12 @@ pub fn transcript_txt(service: State<'_, Service>, id: String) -> Result<String,
     service.transcript_txt(&id).map_err(text)
 }
 
+/// Переименовывает запись.
+#[tauri::command]
+pub fn rename_record(service: State<'_, Service>, id: String, name: String) -> Result<Meta, String> {
+    service.rename(&id, &name).map_err(text)
+}
+
 /// Сохраняет имена говорящих записи.
 #[tauri::command]
 pub fn set_speaker_names(

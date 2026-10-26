@@ -73,6 +73,7 @@ pub fn run() {
             commands::clip,
             commands::transcript_txt,
             commands::export_transcript,
+            commands::rename_record,
             commands::set_speaker_names,
             commands::audio_path,
             commands::open_licenses,

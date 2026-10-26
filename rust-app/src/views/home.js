@@ -92,8 +92,8 @@ export function mountHome(root) {
   drop.addEventListener("drop", (e) => {
     e.preventDefault();
     // В браузере (заглушка) путём служит имя файла; в Tauri пути приходят событием tauri://drag-drop.
-    const file = e.dataTransfer?.files?.[0];
-    if (file) actions.upload(file.name);
+    const names = [...(e.dataTransfer?.files ?? [])].map((f) => f.name);
+    if (names.length) actions.uploadMany(names);
   });
 
   const queueBox = h("div");

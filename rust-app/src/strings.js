@@ -41,6 +41,10 @@ export const T = deep({
     inProgress: "В работе",
     records: "Записи",
     noRecords: "Здесь появятся ваши записи.",
+    searchPlaceholder: "Поиск по записям",
+    searchLabel: "Поиск по названию записи",
+    searchClear: "Очистить поиск",
+    noResults: (query) => `Записей со словом «${query}» нет.`,
   },
 
   status: {
@@ -86,6 +90,8 @@ export const T = deep({
     saveSrt: "Субтитры",
     saveSrtHint: "SRT",
     remove: "Удалить запись",
+    rename: "Переименовать",
+    renameLabel: "Название записи",
     detectSpeakers: "Определить говорящих",
     detectSpeakersHint: "Запись обработается заново, это займёт столько же времени, сколько расшифровка.",
     speakersCount: (n) => `Говорящих: ${n}`,
@@ -234,6 +240,8 @@ export const T = deep({
     mediaFilter: "Аудио и видео",
     pickUnavailable: "Диалог выбора файла сейчас недоступен. Перетащите файл в окно.",
     saveUnavailable: "Диалог сохранения сейчас недоступен.",
+    uploadFailed: (names) => `Не удалось добавить: ${names}.`,
+    uploadedMany: (n) => `Добавлено записей: ${n}.`,
   },
 
   common: { close: "Закрыть" },

@@ -36,7 +36,7 @@ export function createTextSearch({ items, onJump }) {
   const count = h("span.tsearch__count.t-subtitle.muted", { role: "status" });
   const prev = h("button.btn.btn--icon.btn--tiny", { type: "button", "aria-label": T.record.searchPrev, title: T.record.searchPrev, onclick: () => step(-1) }, icon("chevron-up", 16));
   const next = h("button.btn.btn--icon.btn--tiny", { type: "button", "aria-label": T.record.searchNext, title: T.record.searchNext, onclick: () => step(1) }, icon("chevron-down", 16));
-  const nav = h("span.tsearch__nav", { hidden: true }, prev, next);
+  const nav = h("span.tsearch__nav", null, prev, next);
   const clearBtn = h("button.btn.btn--icon.btn--tiny.tsearch__clear", {
     type: "button",
     hidden: true,
@@ -48,11 +48,14 @@ export function createTextSearch({ items, onJump }) {
       input.focus();
     },
   }, icon("x", 16));
+  // Значок, счётчик и крестик лежат внутри рамки поля, стрелки правее: ширина поля не меняется при вводе.
   const el = h("div.tsearch", null,
-    h("span.tsearch__icon", null, icon("magnifying-glass", 18)),
-    input,
-    clearBtn,
-    count,
+    h("div.tsearch__box", null,
+      h("span.tsearch__icon", null, icon("magnifying-glass", 18)),
+      input,
+      count,
+      clearBtn,
+    ),
     nav,
   );
 
@@ -107,7 +110,7 @@ export function createTextSearch({ items, onJump }) {
   }
 
   function paintCount(hasQuery) {
-    nav.hidden = matches.length < 2;
+    prev.disabled = next.disabled = matches.length < 2;
     clearBtn.hidden = !input.value;
     count.textContent = !hasQuery ? "" : matches.length ? T.record.searchCount(current + 1, matches.length) : T.record.searchNone;
   }

@@ -2,10 +2,12 @@
 //!
 //! Скачивание блокирующее: вызывать из рабочего потока (`spawn_blocking`), не из async-кода.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -121,6 +123,33 @@ pub fn download_model(
     Ok(dest)
 }
 
+/// Повтор скачивания после обрыва связи: какая попытка, сколько их всего и сколько ждать до неё.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryInfo {
+    pub attempt: u32,
+    pub attempts: u32,
+    pub wait: Duration,
+}
+
+thread_local! {
+    /// Слушатель повторов для скачиваний в этом потоке (экран скачивания показывает «связь прервалась»).
+    /// Скачивание идёт синхронно в потоке вызывающего, поэтому слушатель привязан к потоку, а не глобален.
+    static RETRY_HOOK: RefCell<Option<Rc<dyn Fn(RetryInfo)>>> = const { RefCell::new(None) };
+}
+
+/// Ставит или снимает слушателя повторов для текущего потока.
+pub fn set_retry_hook(hook: Option<Rc<dyn Fn(RetryInfo)>>) {
+    RETRY_HOOK.with(|h| *h.borrow_mut() = hook);
+}
+
+fn notify_retry(info: RetryInfo) {
+    // Слушатель клонируется до вызова: он сам может менять слушателя.
+    let hook = RETRY_HOOK.with(|h| h.borrow().clone());
+    if let Some(hook) = hook {
+        hook(info);
+    }
+}
+
 /// Сколько можно ждать данных от сервера: дольше соединение считается зависшим.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// Сколько раз пробуем скачать при обрыве или ошибке сервера, продолжая с места обрыва.
@@ -207,6 +236,7 @@ pub fn download_file_net(
                 tracing::warn!(attempt, "загрузка прервалась ({e}), пробую снова");
                 // Пауза с проверкой отмены.
                 let pause = net.backoff * 2u32.pow(attempt - 1);
+                notify_retry(RetryInfo { attempt, attempts: net.attempts, wait: pause });
                 let until = Instant::now() + pause;
                 while Instant::now() < until {
                     if cancel.load(Ordering::Relaxed) {
@@ -736,6 +766,28 @@ mod tests {
         assert_eq!(seen[0], None);
         let from: usize = seen[1].as_deref().unwrap().trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
         assert!(from > 0 && from <= 120_000, "{from}");
+    }
+
+    #[test]
+    fn retries_are_reported_to_the_hook_of_this_thread_only() {
+        let dir = tmp_dir("hook");
+        let body = vec![9u8; 5000];
+        let busy = || ("503 Service Unavailable", b"busy".to_vec());
+        let (url, _) = serve_sequence(vec![busy(), busy(), ("200 OK", body.clone())]);
+        let seen: Rc<RefCell<Vec<RetryInfo>>> = Rc::default();
+        let sink = Rc::clone(&seen);
+        set_retry_hook(Some(Rc::new(move |info| sink.borrow_mut().push(info))));
+        download_file_net(&url, &dir.join("a.bin"), 5000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast()).unwrap();
+        set_retry_hook(None);
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2, "два сбоя сервера — два повтора: {seen:?}");
+        assert_eq!((seen[0].attempt, seen[1].attempt), (1, 2));
+        assert_eq!(seen[0].attempts, fast().attempts);
+        assert!(seen[1].wait >= seen[0].wait, "пауза растёт");
+        // Без слушателя повторы идут молча и скачивание завершается.
+        let (url2, _) = serve_sequence(vec![busy(), ("200 OK", body.clone())]);
+        download_file_net(&url2, &dir.join("b.bin"), 5000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast()).unwrap();
+        assert_eq!(seen.len(), 2, "после снятия слушатель не вызывается");
     }
 
     #[test]

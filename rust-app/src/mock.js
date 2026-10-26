@@ -72,6 +72,7 @@ const llmOptions = [
   { choice: { catalog: "gemma-4-e4b" }, title: "Gemma 4 E4B", description: "Лёгкая и быстрая.", size: 4216 * MB, available: false },
 ];
 let installing = false;
+let droppedOnce = false;
 let cancelSetup = false;
 
 function llmComponent() {
@@ -97,6 +98,12 @@ async function mockInstall(ids) {
         return;
       }
       emit("setup", { id: c.id, state: "progress", done: c.measurable ? done : 0, total: c.measurable ? total : 0, error: null });
+      // Один раз за сеанс «обрывается связь»: так видно уведомление на экране скачивания.
+      if (c.measurable && !droppedOnce && done > total * 0.4) {
+        droppedOnce = true;
+        emit("setup", { id: c.id, state: "retry", done, total, error: null, retry: { attempt: 1, attempts: 5, wait_s: 2 } });
+        await wait(3500);
+      }
     }
     c.installed = true;
     emit("setup", { id: c.id, state: "done", done: total, total, error: null });

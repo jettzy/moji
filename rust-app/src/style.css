@@ -402,6 +402,7 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 .setup-row__progress { min-height: 18px; }
 .setup-row__progress:empty { display: none; }
 .setup-row__progress--error { color: var(--accent-red); }
+.setup-row__progress--warn { color: var(--primary); font-weight: 600; }
 .setup-row .progress[hidden] { display: none; }
 .setup-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-16); position: sticky; bottom: 0; padding: var(--ui-space-16) 0; background: var(--background); }
 .setup-actions { display: flex; gap: var(--ui-space-8); flex: none; }

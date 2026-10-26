@@ -13,6 +13,9 @@ const ICON = { whisper: "musical-note", cuda: "microchip", diarize: "person", se
 
 const choiceKey = (choice) => JSON.stringify(choice);
 
+/** Сколько можно не получать данных, прежде чем сказать об этом на экране. */
+const STALL_MS = 10_000;
+
 export function mountSetup(root) {
   let selected = new Set();
   let initialised = false;
@@ -42,6 +45,12 @@ export function mountSetup(root) {
 
   function rowProgressText(c, p) {
     if (!p) return "";
+    if (p.state === "retry" && p.retry) {
+      return T.setup.retrying(p.retry.attempt, p.retry.attempts, p.retry.wait_s);
+    }
+    if (p.state === "progress" && c.measurable && p.at && Date.now() - p.at > STALL_MS) {
+      return T.setup.stalled(Math.round((Date.now() - p.at) / 1000));
+    }
     if (p.state === "error") {
       const text = p.error ?? T.setup.downloadFailed;
       // Остаток файла сохраняется: после сбоя связи скачивание идёт дальше, а не заново.
@@ -133,13 +142,14 @@ export function mountSetup(root) {
     let count = 0;
     for (const { c, bar, text, el, box } of rows.values()) {
       const p = progressOf(c.id);
-      const active = p && (p.state === "start" || p.state === "progress");
+      const active = p && (p.state === "start" || p.state === "progress" || p.state === "retry");
       const fill = bar.firstElementChild;
       bar.hidden = !active;
       bar.classList.toggle("progress--indeterminate", Boolean(active && (!c.measurable || !p.total)));
       if (active && c.measurable && p.total) fill.style.width = `${Math.min(100, (p.done / p.total) * 100)}%`;
       text.textContent = c.installed ? "" : rowProgressText(c, p);
       text.classList.toggle("setup-row__progress--error", p?.state === "error");
+      text.classList.toggle("setup-row__progress--warn", p?.state === "retry" || (p?.state === "progress" && Boolean(p.at) && Date.now() - p.at > STALL_MS));
       el.classList.toggle("setup-row--active", Boolean(active));
       box.checked = selected.has(c.id) || Boolean(active);
       if (!c.installed && selected.has(c.id)) {
@@ -174,6 +184,8 @@ export function mountSetup(root) {
 
   render();
   actions.setupRefresh();
+  // Раз в пару секунд пересчитываем подпись: «данные не приходят уже N с» меняется сама по себе.
+  const stallTimer = setInterval(patch, 2000);
 
   return {
     update(keys = []) {
@@ -181,6 +193,7 @@ export function mountSetup(root) {
       else patch();
     },
     destroy() {
+      clearInterval(stallTimer);
       animation?.destroy();
     },
   };

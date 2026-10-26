@@ -121,20 +121,37 @@ pub struct LlmOptionDto {
     pub available: bool,
 }
 
+/// Повтор скачивания после обрыва связи (состояние `retry`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RetryDto {
+    pub attempt: u32,
+    pub attempts: u32,
+    /// Через сколько секунд следующая попытка.
+    pub wait_s: u64,
+}
+
 /// Событие скачивания для интерфейса.
 #[derive(Debug, Clone, Serialize)]
 pub struct SetupEvent {
     pub id: String,
-    /// `start`, `progress`, `done`, `error`, `cancelled`.
+    /// `start`, `progress`, `retry`, `done`, `error`, `cancelled`.
     pub state: &'static str,
     pub done: u64,
     pub total: u64,
     pub error: Option<String>,
+    /// Только для `retry`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryDto>,
 }
 
 impl SetupEvent {
     fn new(id: &str, state: &'static str, done: u64, total: u64, error: Option<String>) -> Self {
-        Self { id: id.to_string(), state, done, total, error }
+        Self { id: id.to_string(), state, done, total, error, retry: None }
+    }
+
+    fn retry(id: &str, done: u64, total: u64, info: crate::transcribe::models::RetryInfo) -> Self {
+        let retry = RetryDto { attempt: info.attempt, attempts: info.attempts, wait_s: info.wait.as_secs().max(1) };
+        Self { retry: Some(retry), ..Self::new(id, "retry", done, total, None) }
     }
 }
 
@@ -494,13 +511,14 @@ impl Service {
     pub fn setup_install(
         &self,
         ids: &[String],
-        on_event: &mut dyn FnMut(SetupEvent),
+        on_event: Arc<dyn Fn(SetupEvent) + Send + Sync>,
     ) -> Result<(), ServiceError> {
         if self.0.setup_busy.swap(true, Ordering::SeqCst) {
             return Err(msg("Скачивание уже идёт."));
         }
         self.0.setup_cancel.store(false, Ordering::SeqCst);
         let result = self.setup_install_inner(ids, on_event);
+        crate::transcribe::models::set_retry_hook(None);
         self.0.setup_busy.store(false, Ordering::SeqCst);
         result
     }
@@ -508,8 +526,20 @@ impl Service {
     fn setup_install_inner(
         &self,
         ids: &[String],
-        on_event: &mut dyn FnMut(SetupEvent),
+        on_event: Arc<dyn Fn(SetupEvent) + Send + Sync>,
     ) -> Result<(), ServiceError> {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        // Что скачивается сейчас и сколько уже скачано: нужно событию «связь прервалась».
+        let current: Rc<RefCell<String>> = Rc::default();
+        let position: Rc<Cell<(u64, u64)>> = Rc::default();
+        {
+            let (emit, current, position) = (on_event.clone(), current.clone(), position.clone());
+            crate::transcribe::models::set_retry_hook(Some(Rc::new(move |info| {
+                let (done, total) = position.get();
+                emit(SetupEvent::retry(&current.borrow(), done, total, info));
+            })));
+        }
         let settings = lock(&self.0.settings).clone();
         let ctx = provision::Context {
             storage: &self.0.storage,
@@ -524,11 +554,14 @@ impl Service {
                 continue;
             }
             let total = comp.map_or(0, |c| c.size);
+            *current.borrow_mut() = id.to_string();
+            position.set((0, total));
             on_event(SetupEvent::new(id, "start", 0, total, None));
             let started = std::time::Instant::now();
             let mut last = 0u64;
             let result = provision::install_component(id, &ctx, &self.0.setup_cancel, &mut |done, t| {
                 last = done;
+                position.set((done, if t > 0 { t } else { total }));
                 on_event(SetupEvent::new(id, "progress", done, if t > 0 { t } else { total }, None));
             });
             match result {

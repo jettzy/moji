@@ -250,9 +250,12 @@ pub async fn setup_install(
 ) -> Result<(), String> {
     use tauri::Emitter;
     blocking(&service, move |s| {
-        s.setup_install(&ids, &mut |event| {
-            let _ = app.emit("setup", event);
-        })
+        s.setup_install(
+            &ids,
+            std::sync::Arc::new(move |event| {
+                let _ = app.emit("setup", event);
+            }),
+        )
     })
     .await
 }

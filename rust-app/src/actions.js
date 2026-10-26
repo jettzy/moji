@@ -256,7 +256,8 @@ export const actions = {
 
   /** Событие скачивания от бэкенда. */
   onSetup(event) {
-    set({ setupProgress: { ...get().setupProgress, [event.id]: event } });
+    // Время получения нужно экрану скачивания: если данные не приходят, он скажет об этом.
+    set({ setupProgress: { ...get().setupProgress, [event.id]: { ...event, at: Date.now() } } });
     if (["done", "error", "cancelled"].includes(event.state)) actions.setupRefresh();
   },
 

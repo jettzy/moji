@@ -39,19 +39,75 @@ pub fn artifacts(build: Build) -> Vec<Artifact> {
             24_216_877,
             "75f64ada2404d4b011a81f13871bd9a4bede78bfcc594b9b2a2dca1f462574b1",
         )],
-        Build::Cuda => vec![
-            release(
-                "llama-b11882-bin-win-cuda-13.4-x64.zip",
-                164_707_728,
-                "7773dc3c6b73581a8b4945bb78d2ce00f858bd1f66c9287f9fcd11be50e64633",
-            ),
-            release(
-                "cudart-llama-bin-win-cuda-13.4-x64.zip",
-                423_535_356,
-                "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
-            ),
-        ],
+        // Библиотеки CUDA (cudart-архив) скачиваются отдельно в `<данные>/cuda`: они нужны и
+        // llama-server, и whisper, поэтому качать их дважды незачем.
+        Build::Cuda => vec![release(
+            "llama-b11882-bin-win-cuda-13.4-x64.zip",
+            164_707_728,
+            "7773dc3c6b73581a8b4945bb78d2ce00f858bd1f66c9287f9fcd11be50e64633",
+        )],
     }
+}
+
+/// Библиотеки CUDA 13.4 (cudart, cuBLAS, cuBLASLt) из того же релиза llama.cpp.
+pub fn cuda_runtime_artifact() -> Artifact {
+    release(
+        "cudart-llama-bin-win-cuda-13.4-x64.zip",
+        423_535_356,
+        "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
+    )
+}
+
+/// Файл, по которому видно, что библиотеки CUDA распакованы целиком.
+const CUDA_PROBE: &str = "cublasLt64_13.dll";
+
+/// Библиотеки CUDA на месте той версии, что закреплена в `LLAMA_TAG`.
+pub fn cuda_runtime_installed(dir: &Path) -> bool {
+    dir.join(CUDA_PROBE).is_file() && fs::read_to_string(dir.join(MARKER)).is_ok_and(|t| t.trim() == LLAMA_TAG)
+}
+
+/// Скачивает и распаковывает библиотеки CUDA в `dir`. Архив лежит в `<base>/downloads`.
+pub fn install_cuda_runtime(
+    base: &Path,
+    dir: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), InstallError> {
+    install_cuda_runtime_from(base, dir, &cuda_runtime_artifact(), cancel, progress)
+}
+
+pub fn install_cuda_runtime_from(
+    base: &Path,
+    dir: &Path,
+    artifact: &Artifact,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), InstallError> {
+    if cuda_runtime_installed(dir) {
+        return Ok(());
+    }
+    let downloads = base.join("downloads");
+    fs::create_dir_all(&downloads)?;
+    let zip_path = downloads.join(&artifact.name);
+    download_file_resumable(&artifact.url, &zip_path, artifact.size, &artifact.sha256, cancel, progress)?;
+    let staging = dir.with_extension("new");
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+    let result = (|| {
+        extract_zip(&zip_path, &staging)?;
+        if !staging.join(CUDA_PROBE).is_file() {
+            return Err(InstallError::BadArchive(format!("нет {CUDA_PROBE}")));
+        }
+        fs::write(staging.join(MARKER), LLAMA_TAG)?;
+        let _ = fs::remove_dir_all(dir);
+        fs::rename(&staging, dir)?;
+        let _ = fs::remove_file(&zip_path);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
 }
 
 const MARKER: &str = ".installed";
@@ -251,9 +307,38 @@ mod tests {
             }
         }
         // CUDA-сборке нужны библиотеки CUDA отдельным архивом.
-        assert_eq!(artifacts(Build::Cuda).len(), 2);
+        assert_eq!(artifacts(Build::Cuda).len(), 1);
         assert_eq!(artifacts(Build::Cpu).len(), 1);
-        assert!(artifacts(Build::Cuda).iter().any(|a| a.name.starts_with("cudart")));
+        let cudart = cuda_runtime_artifact();
+        assert!(cudart.name.starts_with("cudart") && cudart.sha256.len() == 64);
+        assert!(cudart.url.starts_with("https://github.com/ggml-org/llama.cpp/releases/download/"));
+    }
+
+    #[test]
+    fn cuda_runtime_is_downloaded_extracted_and_marked() {
+        let base = tmp_dir("cuda");
+        let dir = base.join("cuda");
+        let zip = zip_bytes(&[("cublasLt64_13.dll", b"LT"), ("cublas64_13.dll", b"BLAS")]);
+        let art = artifact(serve(zip.clone(), 1), &zip, "cudart.zip");
+        assert!(!cuda_runtime_installed(&dir));
+        install_cuda_runtime_from(&base, &dir, &art, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert!(cuda_runtime_installed(&dir));
+        assert_eq!(fs::read(dir.join("cublas64_13.dll")).unwrap(), b"BLAS");
+        assert!(!base.join("downloads").join("cudart.zip").exists());
+        assert!(!base.join("cuda.new").exists());
+        // Повторная установка ничего не качает (сервер уже закрыт).
+        install_cuda_runtime_from(&base, &dir, &art, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    }
+
+    #[test]
+    fn cuda_archive_without_probe_file_is_rejected() {
+        let base = tmp_dir("cuda-bad");
+        let dir = base.join("cuda");
+        let zip = zip_bytes(&[("other.dll", b"X")]);
+        let art = artifact(serve(zip.clone(), 1), &zip, "cudart.zip");
+        let r = install_cuda_runtime_from(&base, &dir, &art, &AtomicBool::new(false), &mut |_, _| {});
+        assert!(matches!(r, Err(InstallError::BadArchive(_))));
+        assert!(!dir.exists() && !base.join("cuda.new").exists());
     }
 
     #[test]

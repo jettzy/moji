@@ -18,6 +18,11 @@ use whisper_rs::{
 /// Собран ли whisper.cpp с поддержкой GPU (cargo-фича `cuda`).
 pub const GPU_BUILD: bool = cfg!(feature = "cuda");
 
+/// GPU можно использовать: сборка с CUDA и библиотеки cuBLAS загружены (см. `gpu_runtime`).
+pub fn gpu_available() -> bool {
+    GPU_BUILD && crate::gpu_runtime::loaded()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     /// Начало и конец в миллисекундах от начала записи.
@@ -89,7 +94,10 @@ impl fmt::Display for TranscribeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(e) => write!(f, "не удалось загрузить модель: {e}"),
-            Self::NoGpuBuild => write!(f, "эта сборка приложения не поддерживает GPU"),
+            Self::NoGpuBuild => write!(
+                f,
+                "видеокарта недоступна: нет библиотек CUDA. Скачайте их в «Настройках», раздел «Модели и компоненты»"
+            ),
             Self::Whisper(e) => write!(f, "ошибка расшифровки: {e}"),
             Self::EmptyAudio => write!(f, "нечего расшифровывать: звук пустой"),
             Self::Cancelled => write!(f, "расшифровка отменена"),
@@ -148,7 +156,7 @@ impl Transcriber {
     /// Если whisper.cpp сам тихо откатится на CPU внутри успешной загрузки, это не видно
     /// из whisper-rs; проверяется вручную (D5).
     pub fn load(model_path: &Path, mode: DeviceMode) -> Result<Self, TranscribeError> {
-        let (ctx, device) = load_by_mode(mode, GPU_BUILD, |use_gpu| {
+        let (ctx, device) = load_by_mode(mode, gpu_available(), |use_gpu| {
             let mut params = WhisperContextParameters::default();
             params.use_gpu(use_gpu);
             WhisperContext::new_with_params(model_path, params)

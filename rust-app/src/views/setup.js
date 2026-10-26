@@ -7,7 +7,7 @@ import { actions } from "../actions.js";
 import { seregaGentle } from "../../../serega/serega-gentle/assets/waapi/serega-gentle.js";
 import "../../../serega/serega-gentle/assets/waapi/serega-gentle.css";
 
-const ICON = { whisper: "musical-note", diarize: "person", search: "magnifying-glass", llama: "microchip", llm: "sparkles" };
+const ICON = { whisper: "musical-note", cuda: "microchip", diarize: "person", search: "magnifying-glass", llama: "chat-bubbles", llm: "sparkles" };
 
 const choiceKey = (choice) => JSON.stringify(choice);
 

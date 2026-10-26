@@ -20,13 +20,14 @@ use crate::transcribe::models::{ModelSpec, download_model};
 use crate::transcribe::whisper::DeviceMode;
 
 pub const WHISPER: &str = "whisper";
+pub const CUDA: &str = "cuda";
 pub const DIARIZE: &str = "diarize";
 pub const SEARCH: &str = "search";
 pub const LLAMA: &str = "llama";
 pub const LLM: &str = "llm";
 
 /// Порядок установки: сначала то, без чего расшифровка не работает.
-pub const ORDER: &[&str] = &[WHISPER, DIARIZE, SEARCH, LLAMA, LLM];
+pub const ORDER: &[&str] = &[WHISPER, CUDA, DIARIZE, SEARCH, LLAMA, LLM];
 
 /// Размер смыслового поиска на диске. Скачивает его библиотека без прогресса, поэтому приблизительно.
 const SEARCH_SIZE: u64 = 240_000_000;
@@ -108,6 +109,20 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
             size: if installed { 0 } else { spec.size },
             installed,
             required: true,
+            measurable: true,
+        });
+    }
+
+    // Библиотеки CUDA нужны только на компьютере с драйвером NVIDIA и в сборке с GPU.
+    if nvidia && cfg!(feature = "cuda") {
+        let ready = install::cuda_runtime_installed(&ctx.storage.cuda_dir()) || crate::gpu_runtime::loaded();
+        out.push(Component {
+            id: CUDA,
+            title: "Библиотеки CUDA для видеокарты".into(),
+            description: "Ускоряют расшифровку и ответы на видеокарте NVIDIA. Без них всё считается на процессоре, заметно медленнее.".into(),
+            size: if ready { 0 } else { install::cuda_runtime_artifact().size },
+            installed: ready,
+            required: false,
             measurable: true,
         });
     }
@@ -204,6 +219,13 @@ pub fn install_component(
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         }
+        CUDA => {
+            install::install_cuda_runtime(&ctx.storage.llama_dir(), &ctx.storage.cuda_dir(), cancel, progress)
+                .map_err(|e| e.to_string())?;
+            // Подключаем сразу, чтобы GPU заработал без перезапуска.
+            crate::gpu_runtime::preload(&ctx.storage.cuda_dir());
+            Ok(())
+        }
         DIARIZE => {
             let all = Overall {
                 sizes: diarize_models::ALL.iter().map(|m| (m.file_name.to_string(), m.size)).collect(),
@@ -270,7 +292,10 @@ mod tests {
         let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
         let c = components_with(&ctx, true);
         assert_eq!(c.iter().map(|c| c.id).collect::<Vec<_>>(), ORDER);
-        assert!(c.iter().all(|c| !c.installed && c.size > 0));
+        // Библиотеки CUDA могут быть уже загружены другим тестом этого процесса (CUDA в PATH).
+        assert!(c.iter().filter(|c| c.id != CUDA).all(|c| !c.installed && c.size > 0));
+        assert_eq!(find(&c, CUDA).title, "Библиотеки CUDA для видеокарты");
+        assert!(components_with(&ctx, false).iter().all(|c| c.id != CUDA), "без драйвера NVIDIA CUDA не предлагается");
         assert!(find(&c, WHISPER).required);
         assert!(c.iter().filter(|c| c.required).count() == 1);
         assert_eq!(find(&c, WHISPER).size, ModelSpec::find("small").unwrap().size);
@@ -286,7 +311,7 @@ mod tests {
         let with = find(&components_with(&ctx, true), LLAMA).size;
         let without = find(&components_with(&ctx, false), LLAMA).size;
         assert!(without < 30_000_000, "{without}");
-        assert!(with > 500_000_000, "{with}");
+        assert!(with > 150_000_000, "{with}");
         let _ = fs::remove_dir_all(dir);
     }
 

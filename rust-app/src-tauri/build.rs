@@ -7,6 +7,17 @@ const SHERPA_DLLS: &[&str] =
 fn main() {
     tauri_build::build();
     copy_sherpa_dlls_for_tests();
+    delay_load_cublas();
+}
+
+/// cuBLAS (≈550 МБ) в установщик не входит: приложение скачивает её при первом запуске.
+/// Чтобы exe запускался без `cublas64_13.dll`, библиотека подключается отложенно
+/// (см. `gpu_runtime`). Только для exe: у тестовых бинарников, где CUDA есть в PATH, всё как раньше.
+fn delay_load_cublas() {
+    if cfg!(windows) && std::env::var_os("CARGO_FEATURE_CUDA").is_some() {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:cublas64_13.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
 }
 
 /// Тестовые exe лежат в `target/<профиль>/deps`, а DLL sherpa-onnx — на уровень выше.

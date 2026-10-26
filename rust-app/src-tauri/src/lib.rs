@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod commands;
 pub mod diarize;
+pub mod gpu_runtime;
 pub mod llm;
 pub mod logging;
 pub mod provision;
@@ -41,7 +42,9 @@ pub fn run() {
             }
             // Звук записей отдаётся интерфейсу через asset://, только из каталога данных.
             app.asset_protocol_scope().allow_directory(st.root(), true)?;
-            tracing::info!(root = %st.root().display(), "приложение запущено");
+            // Скачанные ранее библиотеки CUDA подключаем до первой расшифровки.
+            let gpu = gpu_runtime::preload(&st.cuda_dir());
+            tracing::info!(root = %st.root().display(), gpu, "приложение запущено");
             let ffmpeg = audio::locate_ffmpeg()
                 .map_err(|e| tracing::warn!("{e}"))
                 .ok();

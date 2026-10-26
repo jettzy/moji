@@ -190,6 +190,11 @@ impl Storage {
         self.root.join("llama")
     }
 
+    /// Библиотеки CUDA (cuBLAS), скачанные приложением.
+    pub fn cuda_dir(&self) -> PathBuf {
+        self.root.join("cuda")
+    }
+
     /// Файл журнала.
     pub fn log_path(&self) -> PathBuf {
         self.root.join("app.log")

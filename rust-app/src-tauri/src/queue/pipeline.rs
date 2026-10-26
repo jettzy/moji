@@ -31,7 +31,9 @@ pub struct Pipeline {
     /// Читает актуальные настройки перед каждой записью.
     settings: Box<dyn Fn() -> PipelineSettings + Send>,
     /// Загруженная модель, пока не сменили имя или устройство.
-    loaded: Option<(String, DeviceMode, Transcriber)>,
+    /// Имя, режим и признак «библиотеки CUDA были загружены»: после их скачивания модель
+    /// перезагружается, чтобы встать на видеокарту.
+    loaded: Option<(String, DeviceMode, bool, Transcriber)>,
 }
 
 impl Pipeline {
@@ -44,7 +46,8 @@ impl Pipeline {
     }
 
     fn transcriber(&mut self, model: &str, mode: DeviceMode) -> Result<&Transcriber, JobError> {
-        let fresh = matches!(&self.loaded, Some((m, d, _)) if m == model && *d == mode);
+        let gpu = crate::transcribe::whisper::gpu_available();
+        let fresh = matches!(&self.loaded, Some((m, d, g, _)) if m == model && *d == mode && *g == gpu);
         if !fresh {
             let spec = ModelSpec::find(model)
                 .ok_or_else(|| JobError::Failed(format!("неизвестная модель whisper: {model}")))?;
@@ -56,9 +59,9 @@ impl Pipeline {
             }
             self.loaded = None; // освободить память прежней модели до загрузки новой
             let t = Transcriber::load(&path, mode).map_err(|e| JobError::Failed(e.to_string()))?;
-            self.loaded = Some((model.to_string(), mode, t));
+            self.loaded = Some((model.to_string(), mode, gpu, t));
         }
-        Ok(&self.loaded.as_ref().expect("модель загружена выше").2)
+        Ok(&self.loaded.as_ref().expect("модель загружена выше").3)
     }
 }
 

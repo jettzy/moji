@@ -577,6 +577,7 @@ impl Service {
             model,
             ctx_size: LLM_CTX,
             log_dir: self.0.storage.root().to_path_buf(),
+            cuda_dir: Some(self.0.storage.cuda_dir()),
         };
         let (server, build) = LlamaServer::start_by_device(
             &self.0.storage.llama_dir(),

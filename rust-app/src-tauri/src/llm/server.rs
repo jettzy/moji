@@ -128,6 +128,8 @@ pub struct ServerConfig {
     pub ctx_size: u32,
     /// Каталог для журнала `llama-server.log`.
     pub log_dir: PathBuf,
+    /// Каталог с библиотеками CUDA: для сборки CUDA он добавляется в PATH процесса.
+    pub cuda_dir: Option<PathBuf>,
 }
 
 /// Аргументы командной строки `llama-server`.
@@ -180,7 +182,8 @@ impl LlamaServer {
             return Err(ServerError::NotFound(exe));
         }
         let port = free_port()?;
-        Self::start_with(&exe, &server_args(cfg, port, build), port, Some(&cfg.log_dir), timeout)
+        let extra_path = if build == Build::Cuda { cfg.cuda_dir.as_deref() } else { None };
+        Self::start_with_path(&exe, &server_args(cfg, port, build), port, Some(&cfg.log_dir), extra_path, timeout)
     }
 
     /// Запускает сервер по режиму устройства с откатом «Авто» на CPU.
@@ -202,8 +205,27 @@ impl LlamaServer {
         log_dir: Option<&Path>,
         timeout: Duration,
     ) -> Result<Self, ServerError> {
+        Self::start_with_path(program, args, port, log_dir, None, timeout)
+    }
+
+    /// То же, но `extra_path` ставится первым в PATH процесса (библиотеки CUDA).
+    pub fn start_with_path(
+        program: &Path,
+        args: &[String],
+        port: u16,
+        log_dir: Option<&Path>,
+        extra_path: Option<&Path>,
+        timeout: Duration,
+    ) -> Result<Self, ServerError> {
         let mut cmd = Command::new(program);
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+        if let Some(dir) = extra_path {
+            let old = std::env::var_os("PATH").unwrap_or_default();
+            let joined = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old)));
+            if let Ok(path) = joined {
+                cmd.env("PATH", path);
+            }
+        }
         let log_path = log_dir.map(|d| d.join("llama-server.log"));
         match &log_path {
             Some(p) => {
@@ -417,7 +439,7 @@ mod tests {
     #[test]
     fn missing_executable_is_not_found_and_missing_program_is_spawn_error() {
         let cfg =
-            ServerConfig { model: "m.gguf".into(), ctx_size: 4096, log_dir: std::env::temp_dir() };
+            ServerConfig { model: "m.gguf".into(), ctx_size: 4096, log_dir: std::env::temp_dir(), cuda_dir: None };
         let r = LlamaServer::start(
             Path::new("нет-такого-каталога"),
             Build::Cpu,
@@ -446,7 +468,7 @@ mod tests {
 
     #[test]
     fn args_bind_loopback_and_set_gpu_layers() {
-        let cfg = ServerConfig { model: "m.gguf".into(), ctx_size: 8192, log_dir: ".".into() };
+        let cfg = ServerConfig { model: "m.gguf".into(), ctx_size: 8192, log_dir: ".".into(), cuda_dir: None };
         let joined = server_args(&cfg, 5555, Build::Cpu).join(" ");
         assert!(joined.contains("--host 127.0.0.1 --port 5555"));
         assert!(joined.contains("-m m.gguf") && joined.contains("-c 8192"));

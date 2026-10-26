@@ -47,9 +47,10 @@ const emit = (name, payload) => listeners[name].forEach((fn) => fn(payload));
 const MB = 1_000_000;
 const components = [
   { id: "whisper", title: "Распознавание речи, Whisper small", description: "Превращает звук в текст. Без неё расшифровка не работает.", size: 488 * MB, installed: false, required: true, measurable: true },
+  { id: "cuda", title: "Библиотеки CUDA для видеокарты", description: "Ускоряют расшифровку и ответы на видеокарте NVIDIA. Без них всё считается на процессоре, заметно медленнее.", size: 424 * MB, installed: false, required: false, measurable: true },
   { id: "diarize", title: "Определение говорящих", description: "Подписывает реплики по участникам разговора.", size: 34 * MB, installed: false, required: false, measurable: true },
   { id: "search", title: "Смысловой поиск", description: "Находит в записи фразы по смыслу, а не только по точным словам.", size: 240 * MB, installed: false, required: false, measurable: false },
-  { id: "llama", title: "Движок языковой модели", description: "Запускает модель, которая пишет ответы. Видеокарта NVIDIA ускорит ответы.", size: 588 * MB, installed: false, required: false, measurable: true },
+  { id: "llama", title: "Движок языковой модели", description: "Запускает модель, которая пишет ответы. Видеокарта NVIDIA ускорит ответы.", size: 165 * MB, installed: false, required: false, measurable: true },
   { id: "llm", title: "Языковая модель, Gemma 4 12B", description: "Пишет ответы на вопросы по записи. Без неё ответы собираются из найденных фраз.", size: 6716 * MB, installed: false, required: false, measurable: true },
 ];
 const llmOptions = [

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Проверка перед коммитом (PLAN L13): тесты и сборка того, что затронуто в коммите.
+# Включается командой scripts/install-hooks.ps1, отключается: git config --unset core.hooksPath
+root="$(git rev-parse --show-toplevel)"
+exec powershell.exe -NoProfile -File "$root/scripts/check.ps1" -Staged

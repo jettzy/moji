@@ -1,16 +1,13 @@
-// Снимки экранов интерфейса в двух темах и двух ширинах (PLAN M17).
+// Снимки экранов интерфейса в двух темах и двух ширинах (PLAN M17, L13).
 // Запуск: npm run snapshots. Поднимает Vite с заглушкой бэкенда, открывает Chrome или Edge,
 // который уже стоит на компьютере (браузер не скачивается), и кладёт PNG в snapshots/.
 // Заодно проверяет: нет горизонтальной прокрутки и ошибок в консоли, подсказки полей помещаются целиком,
 // обрезанный текст имеет многоточие и подсказку. Иначе завершается кодом 1.
 
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { createServer } from "vite";
-import puppeteer from "puppeteer-core";
+import { clickText, root, sleep, startApp } from "./lib/harness.mjs";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
 const outDir = join(root, "snapshots");
 const THEMES = ["light", "dark"];
 const SIZES = [
@@ -19,22 +16,6 @@ const SIZES = [
   { width: 1400, height: 900 },
 ];
 
-function findBrowser() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    "C:/Program Files/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-    "/usr/bin/google-chrome",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  ];
-  const found = candidates.find((p) => p && existsSync(p));
-  if (!found) throw new Error("Не найден Chrome или Edge. Укажите путь в переменной CHROME_PATH.");
-  return found;
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Выполняется в странице: подсказки полей, которые не помещаются, и обрезанный текст без многоточия или подсказки. */
 function findTextProblems() {
@@ -58,26 +39,12 @@ function findTextProblems() {
   return out;
 }
 
-/** Нажимает первую кнопку или пункт, в тексте которого есть `text`. */
-const clickText = (page, selector, text) =>
-  page.evaluate(
-    (selector, text) => {
-      const el = [...document.querySelectorAll(selector)].find((e) => e.textContent.includes(text));
-      el?.click();
-      return Boolean(el);
-    },
-    selector,
-    text,
-  );
-
 async function main() {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
 
-  const server = await createServer({ root: join(root, "src"), configFile: join(root, "vite.config.js"), server: { port: 1421, strictPort: false }, logLevel: "error" });
-  await server.listen();
-  const base = server.resolvedUrls.local[0];
-  const browser = await puppeteer.launch({ executablePath: findBrowser(), headless: true });
+  const app = await startApp();
+  const { base, browser } = app;
 
   const problems = [];
   let shots = 0;
@@ -129,8 +96,7 @@ async function main() {
       }
     }
   } finally {
-    await browser.close();
-    await server.close();
+    await app.close();
   }
 
   console.log(`Снимков: ${shots}, папка: ${outDir}`);

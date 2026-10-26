@@ -59,8 +59,10 @@ function titleBlock(meta) {
       edit.focus();
     };
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") finish(true);
-      else if (e.key === "Escape") finish(false);
+      if (e.key !== "Enter" && e.key !== "Escape") return;
+      // Без этого Enter «долетает» до кнопки с карандашом, на которую уходит фокус, и поле открывается снова.
+      e.preventDefault();
+      finish(e.key === "Enter");
     });
     input.addEventListener("blur", () => finish(true));
     row.replaceChildren(input);

@@ -8,7 +8,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "snapshots": "node scripts/ui-snapshots.mjs"
+    "snapshots": "node scripts/ui-snapshots.mjs",
+    "test:unit": "node --test \"src/**/*.test.js\"",
+    "test:ui": "node scripts/ui-tests.mjs",
+    "test": "npm run test:unit && npm run test:ui",
+    "check": "npm run test && npm run build"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",

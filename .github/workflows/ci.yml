@@ -1,0 +1,58 @@
+# Автоматическая сборка и проверка при каждой отправке и каждом запросе на слияние (PLAN L13).
+# Репозиторий пока без удалённого адреса, поэтому файл не запускался; те же шаги выполняет scripts/check.ps1.
+name: Проверка
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  interface:
+    name: Интерфейс (тесты, сборка, снимки)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: rust-app/package-lock.json
+      - run: npm ci
+      # Chrome уже есть на раннере; скрипты берут его по /usr/bin/google-chrome.
+      - run: npm run check
+        env:
+          CI: "true"
+      - run: npm run snapshots
+        env:
+          CI: "true"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snapshots
+          path: rust-app/snapshots
+          if-no-files-found: ignore
+
+  rust:
+    name: Rust (тесты без CUDA)
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: C:\wt
+    defaults:
+      run:
+        working-directory: rust-app/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            C:\wt
+          key: rust-${{ runner.os }}-${{ hashFiles('rust-app/src-tauri/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+      # Видеокарты и CUDA Toolkit на раннере нет: собирается вариант для процессора.
+      - run: cargo test --lib --no-default-features

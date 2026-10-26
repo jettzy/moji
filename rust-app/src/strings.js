@@ -8,7 +8,7 @@
  */
 export function typo(text) {
   let out = String(text)
-    .replace(/(^|[\s(«])([вксуоаиВКСУОАИ])\s+/gu, "$1$2 ")
+    .replace(/(?<=^|[\s(«])([вксуоаиВКСУОАИ])\s+/gu, "$1\u00a0")
     .replace(/\s+—\s/gu, " — ");
   const sentences = out.split(/[.!?…]+\s+/u).length;
   if (out.endsWith(".") && !out.endsWith("..") && sentences <= 2) out = out.slice(0, -1);

@@ -2,15 +2,15 @@
 
 import { h, clear, formatDate, formatDuration, STATUS_TEXT, STAGE_TEXT } from "../ui.js";
 import { icon } from "../icons.js";
-import brandSvg from "../../src-tauri/icons-source/icon.svg?raw";
+import brandUrl from "../logo.png";
 import { get, set } from "../state.js";
 import { actions } from "../actions.js";
 import { T } from "../strings.js";
 
-/** Логотип приложения: тот же SVG, из которого собраны иконки (встроен в код, а не грузится по адресу, чтобы не застрять в кэше). */
+/** Логотип приложения: тот же кот, что в иконке (PNG 96 px для чёткости на экранах с масштабом). */
 function brandMark() {
-  const el = h("span.brand-mark", { "aria-hidden": "true" });
-  el.innerHTML = brandSvg;
+  const el = h("img.brand-mark", { alt: "", "aria-hidden": "true", draggable: "false" });
+  el.src = brandUrl;
   return el;
 }
 

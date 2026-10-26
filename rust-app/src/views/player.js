@@ -3,6 +3,7 @@
 
 import { h, formatTime } from "../ui.js";
 import { icon } from "../icons.js";
+import { T } from "../strings.js";
 
 export function createPlayer({ durationMs, onTime }) {
   let audio = null;
@@ -16,8 +17,8 @@ export function createPlayer({ durationMs, onTime }) {
   const current = h("span.t-subtitle.player__time", null, "0:00");
   const total = h("span.t-subtitle.player__time", null, formatTime(durationMs));
   const playIcon = h("span.icon");
-  const button = h("button.player__play", { type: "button", onclick: toggle, "aria-label": "Воспроизвести" }, playIcon);
-  const range = h("div.range", { onpointerdown: onPointer, role: "slider", tabIndex: 0, "aria-label": "Позиция в записи" }, h("div.range__track", null, fill), thumb);
+  const button = h("button.player__play", { type: "button", onclick: toggle, "aria-label": T.record.play }, playIcon);
+  const range = h("div.range", { onpointerdown: onPointer, role: "slider", tabIndex: 0, "aria-label": T.record.position, "aria-valuemin": 0, "aria-valuemax": Math.round(durationMs / 1000) }, h("div.range__track", null, fill), thumb);
   range.addEventListener("keydown", (e) => {
     if (e.key === "ArrowLeft") seek(position - 5000);
     if (e.key === "ArrowRight") seek(position + 5000);
@@ -26,8 +27,8 @@ export function createPlayer({ durationMs, onTime }) {
   setIcon();
 
   function setIcon() {
-    playIcon.replaceChildren(icon(playing ? "pause" : "play", 22));
-    button.setAttribute("aria-label", playing ? "Пауза" : "Воспроизвести");
+    playIcon.replaceChildren(icon(playing ? "pause" : "play", 24));
+    button.setAttribute("aria-label", playing ? T.record.pause : T.record.play);
   }
 
   function render() {

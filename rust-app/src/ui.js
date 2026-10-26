@@ -1,5 +1,8 @@
 // Мелкие помощники для сборки DOM и форматирования.
 
+import { T } from "./strings.js";
+import { icon } from "./icons.js";
+
 /** h("div.card", { onclick }, "текст", child) — элемент с классами, свойствами и детьми. */
 export function h(tag, props, ...children) {
   const [name, ...classes] = tag.split(".");
@@ -39,9 +42,9 @@ export function formatDuration(sec) {
   const total = Math.round(sec);
   const hours = Math.floor(total / 3600);
   const min = Math.floor((total % 3600) / 60);
-  if (hours > 0) return `${hours} ч ${min} мин`;
-  if (min > 0) return `${min} мин`;
-  return `${total} с`;
+  if (hours > 0) return `${hours} ч ${min} мин`;
+  if (min > 0) return `${min} мин`;
+  return `${total} с`;
 }
 
 const dayFormat = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" });
@@ -56,32 +59,79 @@ export function formatDate(unixSec) {
   return dayFormat.format(d);
 }
 
-export const STATUS_TEXT = {
-  queued: "В очереди",
-  processing: "Обрабатывается",
-  done: "Готово",
-  error: "Ошибка",
-  interrupted: "Прервано",
-};
-
-export const STAGE_TEXT = {
-  decoding: "Читаю звук",
-  transcribing: "Расшифровываю",
-  diarizing: "Определяю говорящих",
-  saving: "Сохраняю",
-};
-
-export const DEVICE_TEXT = { gpu: "Видеокарта", cpu: "Процессор" };
+export const STATUS_TEXT = T.status;
+export const STAGE_TEXT = T.stage;
+export const DEVICE_TEXT = T.device;
 
 const SPEAKER_COLORS = ["blue", "green", "pink", "brown", "teal", "indigo", "red", "cyan", "yellow"];
 
 export const speakerColor = (n) => SPEAKER_COLORS[n % SPEAKER_COLORS.length];
-export const speakerName = (n) => `Говорящий ${n + 1}`;
+/** Имя говорящего: заданное пользователем или «Говорящий N». `names[i]` — имя говорящего `i`. */
+export const speakerName = (n, names = []) => names[n]?.trim() || `Говорящий ${n + 1}`;
 
 /** «487 МБ», «6,7 ГБ». */
 export function formatBytes(bytes) {
-  if (!bytes) return "0 МБ";
+  if (!bytes) return "0 МБ";
   const mb = bytes / 1_000_000;
-  if (mb < 1000) return `${Math.max(1, Math.round(mb))} МБ`;
-  return `${(mb / 1000).toFixed(1).replace(".", ",")} ГБ`;
+  if (mb < 1000) return `${Math.max(1, Math.round(mb))} МБ`;
+  return `${(mb / 1000).toFixed(1).replace(".", ",")} ГБ`;
+}
+
+/**
+ * Пустое состояние, ошибка или прерывание: значок, заголовок, пояснение, действия.
+ * `tone`: "error" красит значок красным; `plain` убирает карточку (для боковой колонки).
+ */
+export function emptyState({ iconName, title, text, actions = [], tone = "", plain = false, size = 24 }) {
+  return h(
+    "div.empty" + (tone === "error" ? ".empty--error" : "") + (plain ? ".empty--plain" : ""),
+    null,
+    iconName && h("span.empty__icon", null, icon(iconName, size)),
+    title && h("h2.t-title-20", null, title),
+    text && h("p", null, text),
+    actions.length ? h("div.empty__actions", null, actions) : null,
+  );
+}
+
+/**
+ * Подтверждение в стиле приложения. Возвращает Promise<boolean>.
+ * Фокус сначала на «Отмене»; Esc и клик по затемнению отменяют.
+ */
+export function confirmDialog({ title, text, confirm, cancel, danger = false }) {
+  return new Promise((resolve) => {
+    const previous = document.activeElement;
+    const cancelBtn = h("button.btn", { type: "button" }, cancel);
+    const okBtn = h("button.btn" + (danger ? ".btn--danger" : ".btn--primary"), { type: "button" }, confirm);
+    const box = h(
+      "div.modal__box",
+      { role: "alertdialog", "aria-modal": "true", "aria-labelledby": "modal-title", "aria-describedby": "modal-text" },
+      h("h2.t-title-20", { id: "modal-title" }, title),
+      h("p.muted", { id: "modal-text" }, text),
+      h("div.modal__actions", null, cancelBtn, okBtn),
+    );
+    const overlay = h("div.modal", null, box);
+
+    const finish = (result) => {
+      overlay.remove();
+      document.removeEventListener("keydown", onKey, true);
+      previous?.focus?.();
+      resolve(result);
+    };
+    function onKey(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false);
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        (document.activeElement === cancelBtn ? okBtn : cancelBtn).focus();
+      }
+    }
+    cancelBtn.addEventListener("click", () => finish(false));
+    okBtn.addEventListener("click", () => finish(true));
+    overlay.addEventListener("pointerdown", (e) => {
+      if (e.target === overlay) finish(false);
+    });
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(overlay);
+    cancelBtn.focus();
+  });
 }

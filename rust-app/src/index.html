@@ -1,9 +1,17 @@
 <!doctype html>
-<html lang="ru" data-color-scheme="light">
+<html lang="ru">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
     <title>Расшифровка</title>
+    <script>
+      // Тема до первой отрисовки, чтобы не было вспышки светлого фона. Логика та же, что в theme.js.
+      try {
+        const t = new URLSearchParams(location.search).get("theme") || localStorage.getItem("theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-color-scheme", t);
+      } catch {}
+    </script>
     <script type="module" src="/main.js"></script>
   </head>
   <body>

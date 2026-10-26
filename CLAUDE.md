@@ -30,19 +30,21 @@
 - Цвета: `primitives/colors.css`, значения в `colors.md`. Использовать только переменные (`--background`, `--surface`, `--primary-*`, `--accent-*`), не писать hex в стилях. Тема: светлая и тёмная переключаются автоматически по `prefers-color-scheme`, принудительно через `data-color-scheme="light|dark"` на `<html>`. Устаревшие `--elevation-*`, `--background-primary`, `--background-secondary` не использовать.
 - Типографика: размеры и стили из `primitives/typography.css` и `TYPOGRAPHY.md` (`title-*`, `body` и др.) скопированы в `rust-app/src/typography.css`, шрифт там PT Sans Caption (SIL OFL, файлы в `rust-app/src/fonts/`). Файлы SB Sans из `primitives/fonts/` в приложение не подключать: лицензия на них не подтверждена. Размеры шрифтов не задавать вручную.
 - Отступы и радиусы: `primitives/layout.css`, переменные `--ui-space-*` и `--ui-radius-*`. Файл сгенерирован из `layout.json`, не править.
-- Иконки: SVG-файлы в `primitives/icons/{round,sharp}/{line,solid}/<имя>.svg`, класс `.deslop-icon` из `icons.css`, цвет через `currentColor`. React-обёртки (`icons-react*`, `material-symbols-react*`) в проекте не нужны, их не использовать.
+- Иконки: Lucide (ISC и MIT), SVG-файлы в `rust-app/src/lucide/` (лицензия рядом, в `LICENSE`), подключаются через `rust-app/src/icons.js`, цвет через `currentColor`. Новую иконку брать с https://lucide.dev/icons/ того же набора, копировать файл без изменений и добавлять её имя в раздел «Интерфейс» `THIRD-PARTY-NOTICES.md`, если иконка из списка Feather (см. `lucide/LICENSE`). Каталог `primitives/icons/` в приложении не используется, из `primitives/` берётся только `icons.css` (класс `.deslop-icon`).
 - Проверка цветовых токенов, если менялись: `node primitives/scripts/check-color-tokens.mjs`.
 
 **serega/** — анимация текста по символам. Берём `serega-gentle` (версия WAAPI: `serega/serega-gentle/assets/waapi/serega-gentle.js` и `.css`) для заголовков и предложений. `serega-emotional` только для короткой акцентной фразы в 2–4 слова, например приветствие на пустом экране. Не зацикливать, не применять к тексту расшифровки и ответам, только к элементам оформления. Анимация только однократная и должна отключаться при `prefers-reduced-motion`. `serega/storybook/` собирается из React и Mini Apps, в приложении не используется.
 
 **Mini Apps** — набор React-компонентов (`MiniAppProvider`, `Button`, `SegmentedControl` и др.) из другого репозитория. Каталога `mini-app/` в проекте нет, поэтому его компоненты здесь не используются и не импортируются. От него остались только устаревшие псевдонимы `--elevation-*` в `primitives/`. Нужные элементы (кнопка, переключатель, список) делать на vanilla JS по токенам `primitives/`. Если каталог `mini-app/` появится, спросить пользователя, прежде чем его подключать.
 
-Русский текст интерфейса (подписи, ошибки, подсказки, настройки) писать по скиллу `sasha` (`sasha/`).
+Русский текст интерфейса (подписи, ошибки, подсказки, настройки) писать по скиллу `sasha` (`sasha/`) и только в `rust-app/src/strings.js`: в разметке строк нет. Типографику (неразрывные пробелы после коротких слов, тире, финальная точка в коротких текстах) файл применяет сам.
+
+Тема и размеры: цвета карточек брать из `--card` и `--card-hover` (у `--surface` в тёмной теме тот же цвет, что у фона), радиусы из `--r-control`, `--r-card`, `--r-pill`, высоты контролов из `--h-sm`, `--h-md`, `--h-lg`, время переходов из `--t-fast` и `--t-base` (все определены в начале `rust-app/src/style.css`). Текст не светлее `--primary-60`. Размеры иконок 16, 18, 20, 24. Новые элементы управления собирать в `rust-app/src/controls.js` и `ui.js`, не использовать системные `select`, `confirm`.
 
 ## Проверка
 
 Перед сборкой задать короткий каталог: `$env:CARGO_TARGET_DIR = "C:\wt"` (длинные пути ломают MSBuild). Для CUDA нужны `CUDA_PATH_V13_4` и `CudaToolkitDir`.
 
 - Rust: `cargo check` и `cargo test` в `rust-app/src-tauri`.
-- Интерфейс: `npm run build` в `rust-app`, когда появится Vite.
+- Интерфейс: `npm run build` в `rust-app`. Вид: `npm run snapshots` в `rust-app` (нужен Chrome или Edge, путь можно задать в `CHROME_PATH`): снимки главной, записи, ошибки, обработки, настроек и подготовки в двух темах и двух ширинах (900 и 1400 px) попадают в `rust-app/snapshots/` (в git не хранятся), скрипт сам сообщает о горизонтальной прокрутке и ошибках консоли. Снимки смотреть глазами перед выпуском.
 - Не отмечать работу готовой, если проверка не прошла или не запускалась. Сообщать, что реально проверено.

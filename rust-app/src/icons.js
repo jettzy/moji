@@ -1,27 +1,28 @@
-// Иконки из primitives/icons (round/line), подключаются как текст SVG и красятся через currentColor.
-import arrowUp from "../../primitives/icons/round/line/arrow-up.svg?raw";
-import arrowRotate from "../../primitives/icons/round/line/arrow-rotate-cw-up.svg?raw";
-import bin from "../../primitives/icons/round/line/bin.svg?raw";
-import check from "../../primitives/icons/round/line/check.svg?raw";
-import checkCircle from "../../primitives/icons/round/line/check-circle.svg?raw";
-import chevronLeft from "../../primitives/icons/round/line/chevron-left.svg?raw";
-import chatBubbles from "../../primitives/icons/round/line/chat-bubbles.svg?raw";
-import cloudUp from "../../primitives/icons/round/line/cloud-arrow-up.svg?raw";
-import copy from "../../primitives/icons/round/line/copy.svg?raw";
-import download from "../../primitives/icons/round/line/arrow-to-bracket-down.svg?raw";
-import exclamation from "../../primitives/icons/round/line/exclamation-circle.svg?raw";
-import file from "../../primitives/icons/round/line/file.svg?raw";
-import gear from "../../primitives/icons/round/line/gear.svg?raw";
-import magnifyingGlass from "../../primitives/icons/round/line/magnifying-glass.svg?raw";
-import microchip from "../../primitives/icons/round/line/microchip.svg?raw";
-import musicalNote from "../../primitives/icons/round/line/musical-note.svg?raw";
-import pause from "../../primitives/icons/round/line/pause.svg?raw";
-import person from "../../primitives/icons/round/line/person.svg?raw";
-import play from "../../primitives/icons/round/line/play.svg?raw";
-import plus from "../../primitives/icons/round/line/plus.svg?raw";
-import scissors from "../../primitives/icons/round/line/scissors.svg?raw";
-import sparkles from "../../primitives/icons/round/line/sparkles.svg?raw";
-import x from "../../primitives/icons/round/line/x.svg?raw";
+// Иконки Lucide (https://lucide.dev, лицензия ISC и MIT, см. lucide/LICENSE), подключаются как текст SVG и красятся через currentColor.
+import arrowUp from "./lucide/arrow-up.svg?raw";
+import arrowRotate from "./lucide/rotate-cw.svg?raw";
+import bin from "./lucide/trash-2.svg?raw";
+import check from "./lucide/check.svg?raw";
+import checkCircle from "./lucide/circle-check.svg?raw";
+import chevronDown from "./lucide/chevron-down.svg?raw";
+import chevronLeft from "./lucide/chevron-left.svg?raw";
+import chatBubbles from "./lucide/messages-square.svg?raw";
+import cloudUp from "./lucide/cloud-upload.svg?raw";
+import copy from "./lucide/copy.svg?raw";
+import download from "./lucide/download.svg?raw";
+import exclamation from "./lucide/circle-alert.svg?raw";
+import file from "./lucide/file.svg?raw";
+import gear from "./lucide/settings.svg?raw";
+import magnifyingGlass from "./lucide/search.svg?raw";
+import microchip from "./lucide/cpu.svg?raw";
+import musicalNote from "./lucide/music.svg?raw";
+import pause from "./lucide/pause.svg?raw";
+import person from "./lucide/user.svg?raw";
+import play from "./lucide/play.svg?raw";
+import plus from "./lucide/plus.svg?raw";
+import scissors from "./lucide/scissors.svg?raw";
+import sparkles from "./lucide/sparkles.svg?raw";
+import x from "./lucide/x.svg?raw";
 
 const ICONS = {
   "arrow-up": arrowUp,
@@ -29,6 +30,7 @@ const ICONS = {
   bin,
   check,
   "check-circle": checkCircle,
+  "chevron-down": chevronDown,
   "chevron-left": chevronLeft,
   "chat-bubbles": chatBubbles,
   "cloud-up": cloudUp,

@@ -1,6 +1,8 @@
 // Единственное место, где интерфейс говорит с Rust. В Tauri это invoke и события,
 // в обычном браузере (npm run dev) — заглушка mock.js, чтобы можно было смотреть дизайн.
 
+import { T } from "./strings.js";
+
 const tauri = window.__TAURI__;
 export const inTauri = Boolean(tauri?.core?.invoke);
 
@@ -25,6 +27,8 @@ export const api = {
   setupStatus: () => call("setup_status"),
   setupInstall: (ids) => call("setup_install", { ids }),
   setupCancel: () => call("setup_cancel"),
+  setSpeakerNames: (id, names) => call("set_speaker_names", { id, names }),
+  exportTranscript: (id, format, dest) => call("export_transcript", { id, format, dest }),
   transcriptTxt: (id) => call("transcript_txt", { id }),
   getSettings: () => call("get_settings"),
   setSettings: (settings) => call("set_settings", { settings }),
@@ -52,11 +56,11 @@ export async function pickFile() {
   if (inTauri) {
     const dialog = tauri.dialog;
     if (!dialog?.open) {
-      throw "Диалог выбора файла пока недоступен. Перетащите файл в окно.";
+      throw T.files.pickUnavailable;
     }
     const picked = await dialog.open({
       multiple: false,
-      filters: [{ name: "Аудио и видео", extensions: ["mp3", "wav", "m4a", "ogg", "flac", "aac", "mp4", "mkv", "webm"] }],
+      filters: [{ name: T.files.mediaFilter, extensions: ["mp3", "wav", "m4a", "ogg", "flac", "aac", "mp4", "mkv", "webm"] }],
     });
     return picked ?? null;
   }
@@ -66,6 +70,17 @@ export async function pickFile() {
     input.addEventListener("cancel", () => resolve(null));
     input.click();
   });
+}
+
+/**
+ * Диалог «Сохранить как». Возвращает путь или `null`, если пользователь отказался.
+ * В браузере (заглушка) путём служит предложенное имя.
+ */
+export async function pickSavePath(defaultName, extension, label) {
+  if (!inTauri) return defaultName;
+  const dialog = tauri.dialog;
+  if (!dialog?.save) throw T.files.saveUnavailable;
+  return (await dialog.save({ defaultPath: defaultName, filters: [{ name: label, extensions: [extension] }] })) ?? null;
 }
 
 /**

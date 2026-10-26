@@ -5,6 +5,8 @@ import "../../primitives/icons.css";
 import "./style.css";
 
 import { h, clear } from "./ui.js";
+import { T } from "./strings.js";
+import { initTheme } from "./theme.js";
 import { icon } from "./icons.js";
 import { api, listen, listenDrop } from "./api.js";
 import { get, set, subscribe } from "./state.js";
@@ -15,7 +17,9 @@ import { mountRecord } from "./views/record.js";
 import { mountSettings } from "./views/settings.js";
 import { mountSetup } from "./views/setup.js";
 
-const sidebar = h("nav.sidebar", { "aria-label": "Записи" });
+initTheme();
+
+const sidebar = h("nav.sidebar", { "aria-label": T.nav.records });
 const main = h("main.main");
 const noticeSlot = h("div");
 document.getElementById("app").append(h("div.shell", null, sidebar, main), noticeSlot);
@@ -35,7 +39,7 @@ function renderNotice() {
   if (notice) {
     noticeSlot.append(
       h("div.notice", { role: "status" }, icon("exclamation", 20), h("span", null, notice),
-        h("button.btn.btn--icon.btn--tiny.notice__close", { type: "button", "aria-label": "Закрыть", onclick: () => set({ notice: null }) }, icon("x", 16))),
+        h("button.btn.btn--icon.btn--tiny.notice__close", { type: "button", "aria-label": T.common.close, title: T.common.close, onclick: () => set({ notice: null }) }, icon("x", 16))),
     );
   }
 }

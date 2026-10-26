@@ -1,49 +1,35 @@
-// Настройки: устройство, модель Whisper, модель LLM, диаризация. Каждое изменение сохраняется сразу.
+// Настройки: оформление, устройство, модель Whisper, модель LLM, диаризация. Каждое изменение сохраняется сразу.
 
 import { h, clear } from "../ui.js";
 import { icon } from "../icons.js";
 import { api } from "../api.js";
 import { get, set } from "../state.js";
 import { actions, notify } from "../actions.js";
+import { dropdown, slider } from "../controls.js";
+import { T } from "../strings.js";
+import { getTheme, setTheme, THEMES } from "../theme.js";
 
-const WHISPER = [
-  ["small", "Small", "около 0,5 ГБ, быстро, хватает для чёткой речи"],
-  ["medium", "Medium", "около 1,5 ГБ, точнее на шуме и акцентах"],
-  ["large-v3", "Large v3", "около 3 ГБ, самая точная, нужна видеокарта"],
-];
-
-const LLM = [
-  ["gemma-4-12b", "Gemma 4 12B", "лучшие ответы, около 8 ГБ видеопамяти"],
-  ["gemma-4-e4b", "Gemma 4 E4B", "лёгкая, для слабых компьютеров"],
-];
-
+const options = (table) => Object.entries(table).map(([key, [name, hint]]) => [key, name, hint]);
+const WHISPER = options(T.settings.whisper.options);
+const LLM = options(T.settings.llm.options);
 const LANGUAGES = [
-  ["ru", "Русский"],
-  ["en", "Английский"],
-  ["", "Определять автоматически"],
+  ["ru", T.settings.language.ru],
+  ["en", T.settings.language.en],
+  ["", T.settings.language.auto],
 ];
 
-function segmented(options, value, onChange) {
+function segmented(options, value, onChange, label) {
   return h(
     "div.segmented",
-    { role: "group" },
-    options.map(([key, label]) =>
-      h("button", { type: "button", "aria-pressed": String(key === value), onclick: () => onChange(key) }, label),
+    { role: "group", "aria-label": label },
+    options.map(([key, text]) =>
+      h("button", { type: "button", "aria-pressed": String(key === value), onclick: () => onChange(key) }, text),
     ),
   );
 }
 
 function toggle(checked, label, onChange) {
   return h("button.switch", { type: "button", role: "switch", "aria-checked": String(checked), "aria-label": label, onclick: () => onChange(!checked) });
-}
-
-function select(options, value, onChange) {
-  const el = h(
-    "select.select",
-    { onchange: (e) => onChange(e.target.value) },
-    options.map(([key, label]) => h("option", { value: key, selected: key === value }, label)),
-  );
-  return el;
 }
 
 function row(title, hint, control) {
@@ -53,22 +39,23 @@ function row(title, hint, control) {
   );
 }
 
-function llmKey(llm) {
-  if (llm?.catalog) return llm.catalog;
-  return "custom";
-}
+const llmKey = (llm) => llm?.catalog ?? "custom";
 
 export function mountSettings(root) {
-  clear(root).append(h("div.page", null, h("p.muted", null, "Загружаю настройки…")));
+  clear(root).append(h("div.page", null, h("p.muted", null, T.settings.loading)));
 
   let saved;
   let timer = 0;
-  const flash = h("span.saved.t-subtitle", null, icon("check", 16), "Сохранено");
+  const flash = h("span.saved.t-subtitle", { role: "status" }, icon("check", 16), T.settings.saved);
 
-  async function save(patch) {
+  /**
+   * Сохраняет изменение. Экран перерисовывается только когда меняется состав строк
+   * (переключатель говорящих), иначе фокус ползунка и списков сбрасывался бы после каждого шага.
+   */
+  async function save(patch, { repaint = false } = {}) {
     const next = { ...get().settings, ...patch };
     set({ settings: next });
-    paint();
+    if (repaint) paint();
     try {
       const confirmed = await api.setSettings(next);
       set({ settings: confirmed });
@@ -86,63 +73,67 @@ export function mountSettings(root) {
     const s = get().settings;
     if (!s) return;
     saved = s;
+    const t = T.settings;
 
-    const whisperOptions = WHISPER.map(([k, name, hint]) => [k, `${name} — ${hint}`]);
-    const llmOptions = LLM.map(([k, name, hint]) => [k, `${name} — ${hint}`]);
-    const customLlm = s.llm?.ollama ? `Ollama: ${s.llm.ollama}` : s.llm?.file ? `Файл: ${String(s.llm.file).split(/[\\/]/).pop()}` : null;
+    const llmOptions = [...LLM];
+    const customLlm = s.llm?.ollama ? t.llm.ollama(s.llm.ollama) : s.llm?.file ? t.llm.file(String(s.llm.file).split(/[\/]/).pop()) : null;
     if (customLlm) llmOptions.push(["custom", customLlm]);
 
     const groups = [
       h("section.group", null,
-        h("h2.group__title.t-title-20", null, "Расшифровка"),
-        row("Устройство", "На чём считать расшифровку и ответы на вопросы",
-          segmented([["auto", "Авто"], ["gpu_only", "Видеокарта"], ["cpu_only", "Процессор"]], s.device, (device) => save({ device }))),
-        row("Модель Whisper", "Применяется к новым записям",
-          select(whisperOptions, s.whisper_model, (whisper_model) => save({ whisper_model }))),
-        row("Язык записи", null,
-          select(LANGUAGES, s.language ?? "", (v) => save({ language: v || null }))),
+        h("h2.group__title.t-title-20", null, t.groups.look),
+        row(t.theme.label, t.theme.hint,
+          segmented(THEMES.map((k) => [k, t.theme[k]]), getTheme(), (theme) => { setTheme(theme); paint(); }, t.theme.label)),
       ),
       h("section.group", null,
-        h("h2.group__title.t-title-20", null, "Говорящие"),
-        row("Определять говорящих", "Подписывает реплики. Обработка занимает чуть больше времени",
-          toggle(s.diarize, "Определять говорящих", (diarize) => save({ diarize }))),
+        h("h2.group__title.t-title-20", null, t.groups.transcribe),
+        row(t.device.label, t.device.hint,
+          segmented([["auto", t.device.auto], ["gpu_only", t.device.gpu], ["cpu_only", t.device.cpu]], s.device, (device) => save({ device }), t.device.label)),
+        row(t.whisper.label, t.whisper.hint,
+          dropdown({ options: WHISPER, value: s.whisper_model, label: t.whisper.label, onChange: (whisper_model) => save({ whisper_model }) })),
+        row(t.language.label, null,
+          dropdown({ options: LANGUAGES, value: s.language ?? "", label: t.language.label, onChange: (v) => save({ language: v || null }) })),
+      ),
+      h("section.group", null,
+        h("h2.group__title.t-title-20", null, t.groups.speakers),
+        row(t.diarize.label, t.diarize.hint,
+          toggle(s.diarize, t.diarize.label, (diarize) => save({ diarize }, { repaint: true }))),
         ...(s.diarize
           ? [
-              row("Число говорящих", "Если знаете точно, укажите: так аккуратнее",
-                select([["", "Определить автоматически"], ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), String(n)])], s.speakers ? String(s.speakers) : "",
-                  (v) => save({ speakers: v ? Number(v) : null }))),
-              row("Строгость различения", "Больше — голоса реже сливаются, но один человек может раздвоиться",
-                h("div.row__control", null,
-                  h("input.range-input", { type: "range", min: "0.5", max: "0.95", step: "0.05", value: String(s.diarize_threshold), "aria-label": "Строгость различения",
-                    oninput: (e) => (e.target.nextElementSibling.textContent = Number(e.target.value).toFixed(2).replace(".", ",")),
-                    onchange: (e) => save({ diarize_threshold: Number(e.target.value) }) }),
-                  h("span.range-value.t-subtitle", null, s.diarize_threshold.toFixed(2).replace(".", ",")),
-                )),
+              row(t.speakersCount.label, t.speakersCount.hint,
+                dropdown({
+                  options: [["", t.speakersCount.auto], ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), String(n)])],
+                  value: s.speakers ? String(s.speakers) : "",
+                  label: t.speakersCount.label,
+                  onChange: (v) => save({ speakers: v ? Number(v) : null }),
+                })),
+              row(t.threshold.label, t.threshold.hint,
+                slider({ min: 0.5, max: 0.95, step: 0.05, value: s.diarize_threshold, label: t.threshold.label,
+                  format: (v) => v.toFixed(2).replace(".", ","), onChange: (diarize_threshold) => save({ diarize_threshold }) })),
             ]
           : []),
       ),
       h("section.group", null,
-        h("h2.group__title.t-title-20", null, "Вопросы по записи"),
-        row("Языковая модель", "Пишет ответы по найденным фразам. Скачивается при первом вопросе",
-          select(llmOptions, llmKey(s.llm), (key) => key !== "custom" && save({ llm: { catalog: key } }))),
+        h("h2.group__title.t-title-20", null, t.groups.ask),
+        row(t.llm.label, t.llm.hint,
+          dropdown({ options: llmOptions, value: llmKey(s.llm), label: t.llm.label, onChange: (key) => key !== "custom" && save({ llm: { catalog: key } }) })),
       ),
       h("section.group", null,
-        h("h2.group__title.t-title-20", null, "О программе"),
-        row("Ваши данные", "Записи, расшифровки и вопросы остаются на этом компьютере. Из сети скачиваются только модели и библиотеки",
-          h("span.chip.chip--green", null, icon("check", 14), "Всё локально")),
-        row("Сторонние лицензии", "Компоненты, на которых работает программа",
-          h("button.btn", { type: "button", onclick: () => api.openLicenses().catch((e) => notify(e?.message ?? e)) }, "Открыть")),
+        h("h2.group__title.t-title-20", null, t.groups.about),
+        row(t.privacy.label, t.privacy.hint, h("span.chip.chip--green", null, icon("check", 16), t.privacy.chip)),
+        row(t.licenses.label, t.licenses.hint,
+          h("button.btn", { type: "button", onclick: () => api.openLicenses().catch((e) => notify(e?.message ?? e)) }, t.licenses.open)),
       ),
       h("section.group", null,
-        h("h2.group__title.t-title-20", null, "Модели и компоненты"),
-        row("Скачивание и проверка", "Что уже установлено и что ещё можно скачать",
-          h("button.btn", { type: "button", onclick: actions.setupOpen }, "Открыть")),
+        h("h2.group__title.t-title-20", null, t.groups.models),
+        row(t.components.label, t.components.hint,
+          h("button.btn", { type: "button", onclick: actions.setupOpen }, t.components.open)),
       ),
     ];
 
     clear(root).append(
       h("div.page", null,
-        h("div.record-head", null, h("h1.t-title-24", null, "Настройки"), flash),
+        h("div.record-head", null, h("h1.t-title-24", null, t.title), flash),
         h("div.settings", null, groups),
       ),
     );

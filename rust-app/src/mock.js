@@ -23,7 +23,7 @@ const records = [
   { id: "r4", name: "Лекция. Основы акустики.m4a", status: "done", created_at: now - 86400 * 2, model: "medium", language: "ru", duration_sec: 2710, speakers: null },
   { id: "r5", name: "Звонок поддержки 14.10.ogg", status: "error", created_at: now - 86400 * 9, model: "small", language: "ru", duration_sec: null, error: "Не удалось прочитать звук: файл повреждён или обрезан." },
   { id: "r6", name: "Заметка в дороге.m4a", status: "interrupted", created_at: now - 86400 * 12, model: "small", language: "ru", duration_sec: 412 },
-].map((m) => ({ schema: 2, error: null, speakers: null, ...m }));
+].map((m) => ({ schema: 3, error: null, speakers: null, speaker_names: [], ...m }));
 
 let settings = {
   whisper_model: "small",
@@ -210,6 +210,15 @@ const handlers = {
   async clip({ id, startMs }) {
     await wait(500);
     return `C:\\Users\\user\\AppData\\Local\\transcribe\\data\\${id}\\clip-${startMs}.mp3`;
+  },
+  async set_speaker_names({ id, names }) {
+    const m = records.find((r) => r.id === id);
+    m.speaker_names = names.map((n) => n.trim());
+    while (m.speaker_names.at(-1) === "") m.speaker_names.pop();
+    return { ...m };
+  },
+  async export_transcript({ dest }) {
+    return dest;
   },
   async transcript_txt() {
     return SEGMENTS.map(([, , sp, t]) => `[${sp + 1}] ${t}`).join("\n");

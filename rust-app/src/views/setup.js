@@ -1,9 +1,11 @@
 // Экран первого запуска: что нужно скачать, сколько это весит и ход скачивания.
 
+import { dropdown } from "../controls.js";
 import { h, clear, formatBytes } from "../ui.js";
 import { icon } from "../icons.js";
 import { get } from "../state.js";
 import { actions } from "../actions.js";
+import { T } from "../strings.js";
 import { seregaGentle } from "../../../serega/serega-gentle/assets/waapi/serega-gentle.js";
 import "../../../serega/serega-gentle/assets/waapi/serega-gentle.css";
 
@@ -17,8 +19,8 @@ export function mountSetup(root) {
   let animation;
   const rows = new Map();
 
-  const subtitle = h("p.muted", null, "Всё скачивается один раз и потом работает без интернета. Записи остаются на этом компьютере.");
-  const title = h("h1.t-title-32", null, "Подготовка к работе");
+  const subtitle = h("p.muted", null, T.setup.subtitle);
+  const title = h("h1.t-title-32", null, T.setup.title);
   const list = h("div.setup-list");
   const summary = h("span.t-subtitle.muted");
   const actionsBox = h("div.setup-actions");
@@ -32,7 +34,7 @@ export function mountSetup(root) {
       h("div.setup-footer", null, summary, actionsBox),
     ),
   );
-  animation = seregaGentle(title, { phrases: ["Подготовка к работе"] });
+  animation = seregaGentle(title, { phrases: [T.setup.title] });
 
   function progressOf(id) {
     return get().setupProgress[id];
@@ -41,14 +43,14 @@ export function mountSetup(root) {
   function rowProgressText(c, p) {
     if (!p) return "";
     if (p.state === "error") {
-      const text = p.error ?? "Не удалось скачать.";
+      const text = p.error ?? T.setup.downloadFailed;
       // Остаток файла сохраняется: после сбоя связи скачивание идёт дальше, а не заново.
-      return /места на диске/.test(text) ? text : `${text} Нажмите «Скачать»: загрузка продолжится с места обрыва.`;
+      return /места на диске/.test(text) ? text : `${text} ${T.setup.resume}`;
     }
-    if (p.state === "cancelled") return "Скачивание остановлено. Продолжится с того же места.";
-    if (!c.measurable) return "Скачиваю…";
+    if (p.state === "cancelled") return T.setup.cancelled;
+    if (!c.measurable) return T.setup.downloading;
     const percent = p.total ? Math.min(100, Math.floor((p.done / p.total) * 100)) : 0;
-    return `${formatBytes(p.done)} из ${formatBytes(p.total)} · ${percent}%`;
+    return T.setup.progress(formatBytes(p.done), formatBytes(p.total), percent);
   }
 
   function buildRow(c, status) {
@@ -68,8 +70,8 @@ export function mountSetup(root) {
     });
 
     const right = c.installed
-      ? h("span.chip.chip--green", null, icon("check", 14), "Установлено")
-      : h("span.chip", null, c.size ? formatBytes(c.size) : "Уже на компьютере");
+      ? h("span.chip.chip--green", null, icon("check", 16), T.setup.installed)
+      : h("span.chip", null, c.size ? formatBytes(c.size) : T.setup.present);
 
     const bar = h("div.progress", null, h("div.progress__bar"));
     const text = h("div.t-subtitle.muted.setup-row__progress");
@@ -78,24 +80,22 @@ export function mountSetup(root) {
     if (c.id === "llm" && !c.installed && status.llm_options.length > 1) {
       const current = choiceKey(get().settings?.llm);
       extra.push(
-        h("select.select.setup-row__select", {
+        dropdown({
+          className: "setup-row__select",
           disabled: installing,
-          "aria-label": "Языковая модель",
-          onchange: (e) => actions.chooseLlm(JSON.parse(e.target.value)),
-        },
-          status.llm_options.map((o) =>
-            h("option", { value: choiceKey(o.choice), selected: choiceKey(o.choice) === current },
-              `${o.title} · ${o.available ? "уже есть" : formatBytes(o.size)}`),
-          ),
-        ),
+          label: T.setup.llmChoice,
+          value: current,
+          options: status.llm_options.map((o) => [choiceKey(o.choice), T.setup.llmOption(o.title, o.available ? T.setup.llmHave : formatBytes(o.size))]),
+          onChange: (key) => actions.chooseLlm(status.llm_options.find((o) => choiceKey(o.choice) === key).choice),
+        }),
       );
     }
 
     const el = h("label.setup-row" + (c.installed ? ".setup-row--done" : ""), null,
       box,
-      h("span.setup-row__icon", null, icon(c.installed ? "check-circle" : ICON[c.id] ?? "file", 22)),
+      h("span.setup-row__icon", null, icon(c.installed ? "check-circle" : ICON[c.id] ?? "file", 20)),
       h("span.setup-row__body", null,
-        h("span.setup-row__title", null, c.title, c.required && !c.installed && h("span.chip.chip--blue", null, "Нужно для работы")),
+        h("span.setup-row__title", null, c.title, c.required && !c.installed && h("span.chip.chip--blue", null, T.setup.required)),
         h("span.t-subtitle.muted", null, c.description),
         ...extra,
         bar,
@@ -119,8 +119,8 @@ export function mountSetup(root) {
     note.replaceChildren();
     if (!status.ffmpeg_found) {
       note.append(
-        h("div.setup-warn", null, icon("exclamation", 18),
-          h("span", null, "Не найден ffmpeg: без него нельзя читать звук. Положите ffmpeg.exe рядом с приложением или добавьте его в PATH, потом перезапустите приложение.")),
+        h("div.setup-warn", null, icon("exclamation", 20),
+          h("span", null, T.setup.noFfmpeg)),
       );
     }
     patch();
@@ -150,24 +150,24 @@ export function mountSetup(root) {
 
     const requiredMissing = status.components.some((c) => c.required && !c.installed);
     summary.textContent = status.installing
-      ? "Идёт скачивание. Окно можно не закрывать, остановить можно в любой момент."
+      ? T.setup.installing
       : count
-        ? `Выбрано: ${count} · ${formatBytes(bytes)}`
+        ? T.setup.selected(count, formatBytes(bytes))
         : requiredMissing
-          ? "Выберите хотя бы распознавание речи."
-          : "Всё нужное установлено.";
+          ? T.setup.needRequired
+          : T.setup.allInstalled;
 
     clear(actionsBox);
     if (status.installing) {
-      actionsBox.append(h("button.btn", { type: "button", onclick: actions.setupCancel }, "Остановить"));
+      actionsBox.append(h("button.btn", { type: "button", onclick: actions.setupCancel }, T.setup.stop));
     } else {
       if (count) {
-        actionsBox.append(h("button.btn.btn--primary", { type: "button", onclick: () => actions.setupInstall([...selected]) }, icon("download", 18), "Скачать"));
+        actionsBox.append(h("button.btn.btn--primary", { type: "button", onclick: () => actions.setupInstall([...selected]) }, icon("download", 18), T.setup.download));
       }
       actionsBox.append(
         requiredMissing
-          ? h("button.btn", { type: "button", onclick: actions.home }, "Пропустить")
-          : h("button.btn" + (count ? "" : ".btn--primary"), { type: "button", onclick: actions.home }, count ? "Позже" : "Готово"),
+          ? h("button.btn", { type: "button", onclick: actions.home }, T.setup.skip)
+          : h("button.btn" + (count ? "" : ".btn--primary"), { type: "button", onclick: actions.home }, count ? T.setup.later : T.setup.done),
       );
     }
   }

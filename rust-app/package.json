@@ -7,10 +7,12 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "snapshots": "node scripts/ui-snapshots.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",
+    "puppeteer-core": "25.16.0",
     "vite": "8.3.5"
   }
 }

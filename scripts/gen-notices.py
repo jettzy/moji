@@ -79,17 +79,18 @@ ffmpeg лежит отдельным файлом `ffmpeg.exe` рядом с п�
 
 - Шрифт PT Sans Caption (ParaType), лицензия SIL Open Font License 1.1, текст лицензии в
   `rust-app/src/fonts/OFL.txt`. Источник: https://github.com/google/fonts/tree/main/ofl/ptsanscaption
-- Набор иконок из каталога `primitives/` поставляется вместе с программой. Лицензии на него в
-  репозитории нет (см. «Что проверить владельцу»).
+- Иконки интерфейса — Lucide (https://lucide.dev, пакет lucide-static 1.61.0): лицензия ISC,
+  © Lucide Icons and Contributors; часть иконок (arrow-up, check, chevron-down, chevron-left,
+  download, music, plus, search, trash-2, x) происходит из проекта Feather, лицензия MIT,
+  © Cole Bemis. Оба текста лицензий лежат в `rust-app/src/lucide/LICENSE`. Файлы SVG скопированы
+  в `rust-app/src/lucide/` без изменений.
 - Tauri 2 (MIT OR Apache-2.0), WebView2 в роли оболочки.
 
 ## Что проверить владельцу
 
-1. Лицензию на иконки из `primitives/`: условия распространения в составе приложения не
-   указаны в репозитории.
-2. Условия распространения cuBLAS (скачивается с GitHub релиза llama.cpp, а не из установщика):
+1. Условия распространения cuBLAS (скачивается с GitHub релиза llama.cpp, а не из установщика):
    подтвердить, что вас устраивает ссылка на NVIDIA CUDA Toolkit EULA.
-3. Для ffmpeg по LGPL — выложить исходники или ссылку на них рядом с установщиком (ссылки выше).
+2. Для ffmpeg по LGPL — выложить исходники или ссылку на них рядом с установщиком (ссылки выше).
 
 ## Библиотеки Rust, входящие в программу
 

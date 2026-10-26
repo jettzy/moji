@@ -1,6 +1,8 @@
 // Карточка записи: текст по говорящим, плеер и вопросы с отрезками.
 
-import { h, clear, formatTime, formatDate, formatDuration, speakerColor, speakerName } from "../ui.js";
+import { h, clear, formatTime, formatDate, formatDuration, speakerColor, speakerName, emptyState } from "../ui.js";
+import { T } from "../strings.js";
+import { menuButton } from "../controls.js";
 import { icon } from "../icons.js";
 import { get, set } from "../state.js";
 import { api, audioUrl } from "../api.js";
@@ -20,17 +22,16 @@ function stateCard(meta, progress) {
     return h("div.cards", null, queueCard(meta, progress));
   }
   const failed = meta.status === "error";
-  return h(
-    "div.empty" + (failed ? ".empty--error" : ""),
-    null,
-    h("span.empty__icon", null, icon(failed ? "exclamation" : "pause", 26)),
-    h("h2.t-title-20", null, failed ? "Не удалось расшифровать" : "Обработку прервали"),
-    h("p", null, failed ? meta.error ?? "Причина неизвестна." : "Запись не успела обработаться. Можно запустить её ещё раз."),
-    h("div.empty__actions", null,
-      h("button.btn.btn--primary", { type: "button", onclick: () => actions.retry(meta.id) }, icon("arrow-rotate", 18), "Повторить"),
-      h("button.btn.btn--danger", { type: "button", onclick: () => actions.remove(meta.id) }, icon("bin", 18), "Удалить запись"),
-    ),
-  );
+  return emptyState({
+    iconName: failed ? "exclamation" : "pause",
+    tone: failed ? "error" : "",
+    title: failed ? T.record.failedTitle : T.record.interruptedTitle,
+    text: failed ? meta.error ?? T.record.failedUnknown : T.record.interruptedText,
+    actions: [
+      h("button.btn.btn--primary", { type: "button", onclick: () => actions.retry(meta.id) }, icon("arrow-rotate", 18), T.record.retry),
+      h("button.btn.btn--danger", { type: "button", onclick: () => actions.remove(meta.id) }, icon("bin", 18), T.record.remove),
+    ],
+  });
 }
 
 /** Определение говорящих включено в настройках (до загрузки настроек считаем, что включено). */
@@ -54,17 +55,26 @@ function header(meta, extra) {
     ),
     h("div.record-head__actions", null,
       done && meta.speakers == null && diarizeOn() &&
-        h("button.btn", { type: "button", title: "Запись обработается заново, расшифровка займёт столько же времени", onclick: () => actions.retry(meta.id) }, icon("person", 18), "Определить говорящих"),
-      done && h("button.btn", { type: "button", onclick: () => actions.copyText(meta.id) }, icon("copy", 18), "Копировать текст"),
-      h("button.btn.btn--icon", { type: "button", "aria-label": "Удалить запись", title: "Удалить запись", onclick: () => actions.remove(meta.id) }, icon("bin", 20)),
+        h("button.btn", { type: "button", title: T.record.detectSpeakersHint, onclick: () => actions.retry(meta.id) }, icon("person", 18), T.record.detectSpeakers),
+      done && h("button.btn", { type: "button", onclick: () => actions.copyText(meta.id) }, icon("copy", 18), T.record.copy),
+      done && menuButton({
+        button: h("button.btn", { type: "button" }, icon("download", 18), T.record.save, icon("chevron-down", 16)),
+        label: T.record.save,
+        items: [
+          { key: "txt", label: T.record.saveTxt, hint: T.record.saveTxtHint },
+          { key: "srt", label: T.record.saveSrt, hint: T.record.saveSrtHint },
+        ],
+        onSelect: (format) => actions.exportAs(meta.id, format, meta.name),
+      }),
+      h("button.btn.btn--icon", { type: "button", "aria-label": T.record.remove, title: T.record.remove, onclick: () => actions.remove(meta.id) }, icon("bin", 20)),
     ),
   );
 }
 
 function askPanel(meta, player) {
   const log = h("div.ask__log");
-  const input = h("input.field", { type: "text", placeholder: "Например: что решили по бюджету?", autocomplete: "off", "aria-label": "Вопрос по записи" });
-  const send = h("button.btn.btn--primary.btn--send", { type: "submit", "aria-label": "Задать вопрос" }, icon("arrow-up", 20));
+  const input = h("input.field", { type: "text", placeholder: T.ask.placeholder, autocomplete: "off", "aria-label": T.ask.label });
+  const send = h("button.btn.btn--primary.btn--send", { type: "submit", "aria-label": T.ask.send, title: T.ask.send }, icon("arrow-up", 20));
   let busy = false;
 
   const bubble = (msg) => {
@@ -75,14 +85,14 @@ function askPanel(meta, player) {
       h("div", null, msg.text),
       msg.hits?.length
         ? h("div.hits", null,
-            h("div.hits__title.t-caption", null, msg.general ? "Основные моменты" : "Где это звучит"),
+            h("div.hits__title.t-caption", null, msg.general ? T.ask.hitsGeneral : T.ask.hitsFound),
             msg.hits.map((hit) =>
               h("div.hit", { style: hit.speaker != null ? speakerStyle(hit.speaker) : "" },
-                h("button.hit__main", { type: "button", onclick: () => player.playFrom(hit.start_ms), title: "Прослушать" },
+                h("button.hit__main", { type: "button", onclick: () => player.playFrom(hit.start_ms), title: T.ask.listen },
                   h("span.hit__time.t-subtitle", null, formatTime(hit.start_ms)),
                   h("span.hit__text.t-subtitle", null, hit.text),
                 ),
-                h("button.btn.btn--icon.btn--tiny", { type: "button", "aria-label": "Вырезать отрезок", title: "Вырезать в mp3", onclick: () => actions.clip(meta.id, hit.start_ms, hit.end_ms) }, icon("scissors", 16)),
+                h("button.btn.btn--icon.btn--tiny", { type: "button", "aria-label": T.ask.clip, title: T.ask.clipHint, onclick: () => actions.clip(meta.id, hit.start_ms, hit.end_ms) }, icon("scissors", 16)),
               ),
             ),
           )
@@ -93,7 +103,7 @@ function askPanel(meta, player) {
 
   const empty = () =>
     h("div.ask__empty", null,
-      h("p", null, "Спросите о конкретном («Что говорили про сроки?») или обо всей записи («О чём она?», «Какие решения приняли?»). В ответе будут отрезки, которые можно прослушать."),
+      h("p", null, T.ask.empty),
     );
 
   function paint() {
@@ -101,7 +111,7 @@ function askPanel(meta, player) {
     const messages = get().chats[meta.id] ?? [];
     if (!messages.length && !busy) log.append(empty());
     else log.append(...messages.map(bubble));
-    if (busy) log.append(h("div.bubble.bubble--bot.bubble--typing", { "aria-label": "Ищу ответ" }, h("i"), h("i"), h("i")));
+    if (busy) log.append(h("div.bubble.bubble--bot.bubble--typing", { role: "status", "aria-label": T.ask.searching }, h("i"), h("i"), h("i")));
     log.scrollTop = log.scrollHeight;
   }
 
@@ -130,7 +140,7 @@ function askPanel(meta, player) {
 
   const form = h("form.ask__form", { onsubmit: (e) => { e.preventDefault(); submit(input.value); } }, input, send);
   paint();
-  return h("aside.panel.panel--sticky", null, h("div.ask", null, h("h2.t-title-20", null, "Вопросы по записи"), log, form));
+  return h("aside.panel.panel--sticky", null, h("div.ask", null, h("h2.t-title-20", null, T.ask.title), log, form));
 }
 
 export function mountRecord(root) {
@@ -139,7 +149,7 @@ export function mountRecord(root) {
   clear(root);
 
   if (!current) {
-    root.append(h("div.page", null, h("p.muted", null, "Загружаю запись…")));
+    root.append(h("div.page", null, h("p.muted", null, T.record.loading)));
     return { update() {}, destroy() {} };
   }
 
@@ -162,13 +172,54 @@ export function mountRecord(root) {
   const durationMs = Math.round((meta.duration_sec ?? 0) * 1000) || (segments.at(-1)?.end_ms ?? 0);
   const speakerIds = [...new Set(segments.map((s) => s.speaker).filter((s) => s != null))].sort((a, b) => a - b);
 
+  // Имена говорящих правятся на месте: метки обновляются без перерисовки экрана и плеера.
+  const names = [...(meta.speaker_names ?? [])];
+  const labels = [];
+  const label = (n, tag = "span.seg__who.t-subtitle") => {
+    const el = h(tag, null, speakerName(n, names));
+    labels.push({ n, el });
+    return el;
+  };
+  const refreshLabels = () => labels.forEach(({ n, el }) => { el.textContent = speakerName(n, names); });
+
+  function speakerTag(n) {
+    const text = label(n, "span");
+    const tag = h("button.speaker-tag.t-subtitle", { type: "button", style: speakerStyle(n), title: T.record.renameSpeaker }, text);
+    tag.addEventListener("click", () => {
+      const input = h("input.speaker-tag__input.t-subtitle", { type: "text", maxlength: 60, value: names[n] ?? "", placeholder: speakerName(n), "aria-label": T.record.speakerName(speakerName(n)), style: speakerStyle(n) });
+      let finished = false;
+      const finish = async (save) => {
+        if (finished) return;
+        finished = true;
+        if (save) {
+          const next = [...names];
+          while (next.length <= n) next.push("");
+          next[n] = input.value;
+          const saved = await actions.renameSpeakers(meta.id, next);
+          if (saved) names.splice(0, names.length, ...saved);
+          refreshLabels();
+        }
+        input.replaceWith(tag);
+      };
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") finish(true);
+        else if (e.key === "Escape") finish(false);
+      });
+      input.addEventListener("blur", () => finish(true));
+      tag.replaceWith(input);
+      input.focus();
+      input.select();
+    });
+    return tag;
+  }
+
   // Показываем целые предложения с диапазоном времени, а не обрывки сегментов whisper.
   const sentences = groupSentences(segments);
   const rows = sentences.map((seg) =>
     h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => player.playFrom(seg.start_ms) },
       h("span.seg__time.t-subtitle", null, `${formatTime(seg.start_ms)}–${formatTime(seg.end_ms)}`),
       h("span", null,
-        seg.speaker != null && h("span.seg__who.t-subtitle", null, speakerName(seg.speaker)),
+        seg.speaker != null && label(seg.speaker),
         h("span.seg__text", null, seg.text),
       ),
     ),
@@ -189,7 +240,7 @@ export function mountRecord(root) {
 
   audioUrl(meta.id).then((src) => src && player.setSource(src)).catch((e) => notify(e?.message ?? e));
 
-  const extra = speakerIds.length ? [h("span.chip", null, icon("person", 14), `Говорящих: ${speakerIds.length}`)] : [];
+  const extra = speakerIds.length ? [h("span.chip", null, icon("person", 16), T.record.speakersCount(speakerIds.length))] : [];
 
   root.append(
     h("div.page.page--wide", null,
@@ -197,9 +248,9 @@ export function mountRecord(root) {
       player.el,
       h("div.split", null,
         h("section.panel", null,
-          h("div.section-title", null, h("h2.t-title-20", null, "Текст")),
+          h("div.section-title", null, h("h2.t-title-20", null, T.record.textTitle)),
           speakerIds.length
-            ? h("div.speakers", null, speakerIds.map((n) => h("span.speaker-tag.t-subtitle", { style: speakerStyle(n) }, speakerName(n))))
+            ? h("div.speakers", null, speakerIds.map(speakerTag))
             : null,
           h("div.transcript", null, rows),
         ),

@@ -5,6 +5,7 @@ import { icon } from "../icons.js";
 import brandSvg from "../../src-tauri/icons-source/icon.svg?raw";
 import { get } from "../state.js";
 import { actions } from "../actions.js";
+import { T } from "../strings.js";
 
 /** Логотип приложения: тот же SVG, из которого собраны иконки (встроен в код, а не грузится по адресу, чтобы не застрять в кэше). */
 function brandMark() {
@@ -65,24 +66,24 @@ export function renderSidebar(root) {
       null,
       h("button.sidebar__brand", { type: "button", onclick: actions.home },
         brandMark(),
-        h("span.t-title-20", null, "Расшифровка"),
+        h("span.t-title-20", null, T.app),
       ),
-      h("button.btn.btn--icon", { type: "button", "aria-label": "Настройки", title: "Настройки", onclick: actions.settings }, icon("gear", 22)),
+      h("button.btn.btn--icon", { type: "button", "aria-label": T.nav.settings, title: T.nav.settings, onclick: actions.settings }, icon("gear", 20)),
     ),
     h("div.sidebar__add", null,
-      h("button.btn.btn--primary.btn--block", { type: "button", onclick: actions.pickAndUpload }, icon("plus", 20), "Добавить запись"),
+      h("button.btn.btn--primary.btn--block", { type: "button", onclick: actions.pickAndUpload }, icon("plus", 20), T.nav.addRecord),
     ),
   );
 
   const list = h("div.sidebar__list");
   if (running.length) {
-    list.append(h("div.list-title.t-caption", null, "В работе"), ...running.map((m) => item(m, state)));
+    list.append(h("div.list-title.t-caption", null, T.nav.inProgress), ...running.map((m) => item(m, state)));
   }
   if (rest.length) {
-    list.append(h("div.list-title.t-caption", null, "Записи"), ...rest.map((m) => item(m, state)));
+    list.append(h("div.list-title.t-caption", null, T.nav.records), ...rest.map((m) => item(m, state)));
   }
   if (!state.records.length) {
-    list.append(h("p.muted.t-subtitle", { style: "padding: 16px 12px" }, "Здесь появятся ваши записи."));
+    list.append(h("p.muted.t-subtitle.sidebar__empty", null, T.nav.noRecords));
   }
   root.append(list);
 }

@@ -1,6 +1,7 @@
 // Главный экран: приветствие, зона загрузки и очередь обработки.
 
-import { h, clear, STAGE_TEXT, DEVICE_TEXT, STATUS_TEXT } from "../ui.js";
+import { h, clear } from "../ui.js";
+import { T } from "../strings.js";
 import { icon } from "../icons.js";
 import { get } from "../state.js";
 import { actions } from "../actions.js";
@@ -19,15 +20,16 @@ function stepper(progress) {
       const width = i === index && progress.percent != null ? `${progress.percent}%` : "";
       const bar = h("i");
       if (width) bar.style.width = width;
-      return h(`div.step.t-subtitle${cls ? "." + cls : ""}`, null, h("div.step__bar", null, bar), STAGE_TEXT[stage]);
+      const track = h("div.step__bar", i === index ? { role: "progressbar", "aria-label": T.stage[stage], "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": progress.percent ?? null } : null, bar);
+      return h(`div.step.t-subtitle${cls ? "." + cls : ""}`, null, track, T.stage[stage]);
     }),
   );
 }
 
 export function queueLine(meta, progress) {
-  if (meta.status !== "processing") return "Ждёт своей очереди";
-  if (!progress) return "Запускаю";
-  return `${STAGE_TEXT[progress.stage]}${progress.percent != null ? ` · ${progress.percent}%` : ""}`;
+  if (meta.status !== "processing") return T.home.waiting;
+  if (!progress) return T.home.starting;
+  return `${T.stage[progress.stage]}${progress.percent != null ? ` · ${progress.percent}%` : ""}`;
 }
 
 /** Структура карточки: при её смене карточка собирается заново, иначе меняется только ход обработки. */
@@ -41,12 +43,15 @@ export function patchQueueCard(card, meta, progress) {
   const text = queueLine(meta, progress);
   if (line && line.textContent !== text) line.textContent = text;
   const bar = card.querySelector(".step--active .step__bar > i");
-  if (bar && progress?.percent != null) bar.style.width = `${progress.percent}%`;
+  if (bar && progress?.percent != null) {
+    bar.style.width = `${progress.percent}%`;
+    bar.parentElement.setAttribute("aria-valuenow", progress.percent);
+  }
 }
 
 export function queueCard(meta, progress) {
   const processing = meta.status === "processing";
-  const device = progress?.device ? DEVICE_TEXT[progress.device] : null;
+  const device = progress?.device ? T.device[progress.device] : null;
   return h(
     "div.card.card--queue",
     { "data-id": meta.id, "data-sig": queueSignature(meta, progress) },
@@ -58,9 +63,8 @@ export function queueCard(meta, progress) {
         h("div.t-subtitle.muted.q-line", null, queueLine(meta, progress)),
       ),
       h("div.card__row", null,
-        device && h("span.chip.chip--blue", null, icon("microchip", 14), device),
-        !processing && h("span.chip", null, STATUS_TEXT.queued),
-        h("button.btn.btn--small", { type: "button", onclick: () => actions.cancel(meta.id) }, "Отменить"),
+        device && h("span.chip.chip--blue", null, icon("microchip", 16), device),
+        h("button.btn.btn--small", { type: "button", onclick: () => actions.cancel(meta.id) }, processing ? T.queue.stop : T.queue.remove),
       ),
     ),
     processing ? stepper(progress) : null,
@@ -69,14 +73,14 @@ export function queueCard(meta, progress) {
 
 /** Рисует экран один раз; возвращает `update` для очереди, чтобы приветствие не проигрывалось заново. */
 export function mountHome(root) {
-  const title = h("h1.t-title-32", null, "Загрузите запись");
+  const title = h("h1.t-title-32", null, T.home.title);
   const drop = h(
     "button.drop",
     { type: "button", onclick: actions.pickAndUpload },
-    h("span.drop__icon", null, icon("cloud-up", 32)),
-    h("span.t-title-20", null, "Перетащите файл сюда"),
-    h("span.muted", null, "или выберите его на компьютере"),
-    h("span.t-caption.muted", null, "mp3, wav, m4a, aac, ogg, flac, mp4"),
+    h("span.drop__icon", null, icon("cloud-up", 24)),
+    h("span.t-title-20", null, T.home.dropMain),
+    h("span.muted", null, T.home.dropHint),
+    h("span.t-caption.muted", null, T.home.formats),
   );
   for (const type of ["dragover", "dragenter"]) {
     drop.addEventListener(type, (e) => {
@@ -95,13 +99,13 @@ export function mountHome(root) {
   const queueBox = h("div");
   clear(root).append(
     h("div.page", null,
-      h("div.hero", null, title, h("p.muted", null, "Расшифровка идёт на вашем компьютере. Файл никуда не отправляется.")),
+      h("div.hero", null, title, h("p.muted", null, T.home.privacy)),
       drop,
       queueBox,
     ),
   );
 
-  const animation = seregaGentle(title, { phrases: ["Загрузите запись"] });
+  const animation = seregaGentle(title, { phrases: [T.home.title] });
 
   function update() {
     const { records, progress } = get();
@@ -114,7 +118,7 @@ export function mountHome(root) {
     clear(queueBox);
     if (!queue.length) return;
     queueBox.append(
-      h("div.section-title", null, h("h2.t-title-20", null, "Обработка"), h("span.t-subtitle.muted", null, `${queue.length} в очереди`)),
+      h("div.section-title", null, h("h2.t-title-20", null, T.home.queueTitle), h("span.t-subtitle.muted", null, T.home.queueCount(queue.length))),
       h("div.cards", null, queue.map((m) => queueCard(m, progress[m.id]))),
     );
   }

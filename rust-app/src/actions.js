@@ -1,7 +1,9 @@
 // Действия пользователя: меняют состояние и вызывают бэкенд. Экраны только рисуют.
 
-import { api, pickFile } from "./api.js";
+import { api, pickFile, pickSavePath } from "./api.js";
 import { get, set } from "./state.js";
+import { T } from "./strings.js";
+import { confirmDialog } from "./ui.js";
 
 let noticeTimer = 0;
 
@@ -62,6 +64,15 @@ export const actions = {
 
   remove(id) {
     return guard(async () => {
+      const name = get().records.find((r) => r.id === id)?.name ?? get().current?.meta.name ?? "";
+      const ok = await confirmDialog({
+        title: T.confirmDelete.title,
+        text: T.confirmDelete.text(name),
+        confirm: T.confirmDelete.confirm,
+        cancel: T.confirmDelete.cancel,
+        danger: true,
+      });
+      if (!ok) return;
       await api.remove(id);
       await refreshList();
       if (get().selectedId === id) actions.home();
@@ -85,14 +96,39 @@ export const actions = {
     return guard(async () => {
       const text = await api.transcriptTxt(id);
       await navigator.clipboard.writeText(text);
-      notify("Текст скопирован.");
+      notify(T.record.copied);
+    });
+  },
+
+  /**
+   * Сохраняет имена говорящих. Открытая запись обновляется на месте, без `set`:
+   * иначе экран записи перерисуется и плеер собьётся.
+   */
+  renameSpeakers(id, names) {
+    return guard(async () => {
+      const meta = await api.setSpeakerNames(id, names);
+      const current = get().current;
+      if (current?.meta.id === id) current.meta.speaker_names = meta.speaker_names;
+      return meta.speaker_names;
+    });
+  },
+
+  /** Сохраняет расшифровку в файл `.txt` или `.srt` через диалог «Сохранить как». */
+  exportAs(id, format, name) {
+    return guard(async () => {
+      const base = String(name ?? T.files.defaultName).replace(/\.[^.\s]{1,5}$/u, "").replace(/[\\/:*?"<>|]/gu, "_");
+      const label = format === "srt" ? T.files.saveSrt : T.files.saveTxt;
+      const dest = await pickSavePath(`${base}.${format}`, format, label);
+      if (!dest) return;
+      await api.exportTranscript(id, format, dest);
+      notify(T.record.savedTo(dest));
     });
   },
 
   clip(id, startMs, endMs) {
     return guard(async () => {
       const path = await api.clip(id, startMs, endMs, "mp3");
-      notify(`Отрезок сохранён: ${path}`);
+      notify(T.record.clipSaved(path));
     });
   },
 

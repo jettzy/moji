@@ -40,7 +40,11 @@ export function mountSetup(root) {
 
   function rowProgressText(c, p) {
     if (!p) return "";
-    if (p.state === "error") return p.error ?? "Не удалось скачать.";
+    if (p.state === "error") {
+      const text = p.error ?? "Не удалось скачать.";
+      // Остаток файла сохраняется: после сбоя связи скачивание идёт дальше, а не заново.
+      return /места на диске/.test(text) ? text : `${text} Нажмите «Скачать»: загрузка продолжится с места обрыва.`;
+    }
     if (p.state === "cancelled") return "Скачивание остановлено. Продолжится с того же места.";
     if (!c.measurable) return "Скачиваю…";
     const percent = p.total ? Math.min(100, Math.floor((p.done / p.total) * 100)) : 0;

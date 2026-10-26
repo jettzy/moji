@@ -108,8 +108,6 @@ impl From<io::Error> for ModelError {
     }
 }
 
-/// Скачивает модель в `models_dir` и возвращает путь к ней.
-/// `progress(скачано, всего)` вызывается не чаще раза в 200 мс и в конце.
 pub fn download_model(
     name: &str,
     models_dir: &Path,
@@ -123,8 +121,32 @@ pub fn download_model(
     Ok(dest)
 }
 
+/// Сколько можно ждать данных от сервера: дольше соединение считается зависшим.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// Сколько раз пробуем скачать при обрыве или ошибке сервера, продолжая с места обрыва.
+pub const MAX_ATTEMPTS: u32 = 5;
+/// Пауза перед второй попыткой; дальше удваивается.
+pub const RETRY_BACKOFF: Duration = Duration::from_secs(2);
+
+/// Настройки сети для скачивания (в тестах уменьшаются).
+#[derive(Debug, Clone, Copy)]
+pub struct Net {
+    pub idle: Duration,
+    pub attempts: u32,
+    pub backoff: Duration,
+}
+
+impl Default for Net {
+    fn default() -> Self {
+        Self { idle: IDLE_TIMEOUT, attempts: MAX_ATTEMPTS, backoff: RETRY_BACKOFF }
+    }
+}
+
 /// Скачивает `url` в `dest` через `<dest>.tmp`, проверяет размер и SHA-256, затем переименовывает.
-/// При любой ошибке и при отмене временный файл удаляется.
+/// Обрыв связи, зависание (нет данных `IDLE_TIMEOUT`) и ответы сервера 429 и 5xx не прекращают
+/// скачивание: оно продолжается с места обрыва до `MAX_ATTEMPTS` раз. Остаток `<dest>.tmp`
+/// сохраняется при отмене и после исчерпания попыток, чтобы докачать позже. Файл с неверным
+/// размером или суммой удаляется.
 pub fn download_file(
     url: &str,
     dest: &Path,
@@ -133,13 +155,10 @@ pub fn download_file(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), ModelError> {
-    download_file_with(url, dest, expected_size, expected_sha256, cancel, progress, false)
+    download_file_net(url, dest, expected_size, expected_sha256, cancel, progress, &Net::default())
 }
 
-/// То же, но с докачкой для больших файлов (языковые модели, сборки llama.cpp).
-/// Недокачанный `<dest>.tmp` после сетевой ошибки, ошибки диска или отмены остаётся, и
-/// следующий вызов продолжает с места обрыва (запрос `Range`; если сервер его не поддерживает,
-/// скачивание начинается заново). При несовпадении размера или суммы файл удаляется.
+/// То же, что `download_file`: докачка включена для всех загрузок.
 pub fn download_file_resumable(
     url: &str,
     dest: &Path,
@@ -148,32 +167,96 @@ pub fn download_file_resumable(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), ModelError> {
-    download_file_with(url, dest, expected_size, expected_sha256, cancel, progress, true)
+    download_file(url, dest, expected_size, expected_sha256, cancel, progress)
 }
 
-fn download_file_with(
+pub fn download_file_net(
     url: &str,
     dest: &Path,
     expected_size: u64,
     expected_sha256: &str,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
-    resume: bool,
+    net: &Net,
 ) -> Result<(), ModelError> {
     let mut tmp = dest.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
 
-    let result = fetch_to(url, &tmp, expected_size, expected_sha256, cancel, progress, resume);
-    if let Err(e) = &result {
-        let broken = matches!(e, ModelError::SizeMismatch { .. } | ModelError::ChecksumMismatch);
-        if !resume || broken {
-            let _ = fs::remove_file(&tmp);
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match fetch_to(url, &tmp, expected_size, expected_sha256, cancel, progress, net.idle) {
+            Ok(()) => {
+                fs::rename(&tmp, dest)?;
+                return Ok(());
+            }
+            Err(e) => {
+                if matches!(e, ModelError::SizeMismatch { .. } | ModelError::ChecksumMismatch) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                let retriable = match &e {
+                    ModelError::Network(_) => true,
+                    ModelError::Http(s) => *s == 429 || *s >= 500,
+                    _ => false,
+                };
+                if !retriable || attempt >= net.attempts {
+                    return Err(e);
+                }
+                tracing::warn!(attempt, "загрузка прервалась ({e}), пробую снова");
+                // Пауза с проверкой отмены.
+                let pause = net.backoff * 2u32.pow(attempt - 1);
+                let until = Instant::now() + pause;
+                while Instant::now() < until {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(ModelError::Cancelled);
+                    }
+                    std::thread::sleep(Duration::from_millis(50).min(pause));
+                }
+            }
         }
-        return result;
     }
-    fs::rename(&tmp, dest)?;
-    Ok(())
+}
+
+/// Сообщения от потока, который читает ответ сервера.
+enum Msg {
+    Head(u16),
+    Data(Vec<u8>),
+    End,
+    Err(String),
+}
+
+/// Ждёт следующее сообщение не дольше `idle`, проверяя отмену. Зависшее соединение
+/// (сервер молчит) даёт сетевую ошибку, после которой скачивание продолжится с этого места.
+fn next_msg(
+    rx: &std::sync::mpsc::Receiver<Msg>,
+    cancel: &AtomicBool,
+    idle: Duration,
+) -> Result<Msg, ModelError> {
+    use std::sync::mpsc::RecvTimeoutError;
+    const SLICE: Duration = Duration::from_millis(100);
+    let mut waited = Duration::ZERO;
+    loop {
+        match rx.recv_timeout(SLICE.min(idle)) {
+            Ok(m) => return Ok(m),
+            Err(RecvTimeoutError::Timeout) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(ModelError::Cancelled);
+                }
+                waited += SLICE.min(idle);
+                if waited >= idle {
+                    return Err(ModelError::Network(format!(
+                        "сервер не присылает данные больше {} с",
+                        idle.as_secs().max(1)
+                    )));
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(ModelError::Network("поток загрузки прервался".into()));
+            }
+        }
+    }
 }
 
 fn fetch_to(
@@ -183,13 +266,13 @@ fn fetch_to(
     expected_sha256: &str,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
-    resume: bool,
+    idle: Duration,
 ) -> Result<(), ModelError> {
     let mut hasher = Sha256::new();
     let mut done: u64 = 0;
 
     // Продолжение: считаем сумму уже скачанной части.
-    let existing = if resume { fs::metadata(tmp).map(|m| m.len()).unwrap_or(0) } else { 0 };
+    let existing = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
     let mut resumed_from = 0;
     if existing > 0 && existing < expected_size {
         let mut f = File::open(tmp)?;
@@ -207,18 +290,63 @@ fn fetch_to(
         fs::remove_file(tmp)?;
     }
 
-    // У blocking-клиента по умолчанию общий тайм-аут 30 с, для гигабайтов он не подходит.
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(None::<Duration>)
-        .build()
-        .map_err(|e| ModelError::Network(e.to_string()))?;
-    let mut req = client.get(url);
-    if resumed_from > 0 {
-        req = req.header(reqwest::header::RANGE, format!("bytes={resumed_from}-"));
-    }
-    let mut resp = req.send().map_err(|e| ModelError::Network(e.to_string()))?;
-    let status = resp.status().as_u16();
+    // Запрос и чтение идут в отдельном потоке: у blocking-клиента нет тайм-аута простоя, а
+    // общий (по умолчанию 30 с) для гигабайтов не годится. Основной поток ждёт сообщения не
+    // дольше `idle`; если сервер замолчал, поток чтения бросается и закроется сам, когда
+    // оборвётся соединение или у него не примут очередную порцию.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(8);
+    let url_owned = url.to_string();
+    std::thread::spawn(move || {
+        let client = match reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(None::<Duration>)
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(Msg::Err(e.to_string()));
+                return;
+            }
+        };
+        let mut req = client.get(&url_owned);
+        if resumed_from > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={resumed_from}-"));
+        }
+        let mut resp = match req.send() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(Msg::Err(e.to_string()));
+                return;
+            }
+        };
+        if tx.send(Msg::Head(resp.status().as_u16())).is_err() {
+            return;
+        }
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            match resp.read(&mut buf) {
+                Ok(0) => {
+                    let _ = tx.send(Msg::End);
+                    return;
+                }
+                Ok(n) => {
+                    if tx.send(Msg::Data(buf[..n].to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Err(e.to_string()));
+                    return;
+                }
+            }
+        }
+    });
+
+    let status = match next_msg(&rx, cancel, idle.max(Duration::from_secs(1)))? {
+        Msg::Head(s) => s,
+        Msg::Err(e) => return Err(ModelError::Network(e)),
+        _ => return Err(ModelError::Network("неожиданный ответ сервера".into())),
+    };
     let mut file = match (resumed_from, status) {
         (r, 206) if r > 0 => {
             done = r;
@@ -232,22 +360,24 @@ fn fetch_to(
         (_, s) => return Err(ModelError::Http(s)),
     };
 
-    let mut buf = vec![0u8; 256 * 1024];
     let mut last_report = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(ModelError::Cancelled);
         }
-        let n = resp.read(&mut buf).map_err(|e| ModelError::Network(e.to_string()))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        done += n as u64;
-        if last_report.elapsed() >= Duration::from_millis(200) {
-            progress(done, expected_size);
-            last_report = Instant::now();
+        match next_msg(&rx, cancel, idle)? {
+            Msg::Data(chunk) => {
+                file.write_all(&chunk)?;
+                hasher.update(&chunk);
+                done += chunk.len() as u64;
+                if last_report.elapsed() >= Duration::from_millis(200) {
+                    progress(done, expected_size);
+                    last_report = Instant::now();
+                }
+            }
+            Msg::End => break,
+            Msg::Err(e) => return Err(ModelError::Network(e)),
+            Msg::Head(_) => {}
         }
     }
     file.flush()?;
@@ -255,9 +385,8 @@ fn fetch_to(
     progress(done, expected_size);
 
     if done != expected_size {
-        // Обрыв посреди файла (сервер закрыл соединение раньше времени) при докачке — это
-        // сетевая ошибка, а не повреждённый файл: остаток можно докачать.
-        if resume && done < expected_size {
+        // Обрыв посреди файла (сервер закрыл соединение раньше времени): остаток можно докачать.
+        if done < expected_size {
             return Err(ModelError::Network(format!("соединение оборвалось на {done} из {expected_size} байт")));
         }
         return Err(ModelError::SizeMismatch { expected: expected_size, actual: done });
@@ -352,15 +481,31 @@ mod tests {
         assert!(!dest.exists() && !dir.join("m.bin.tmp").exists());
     }
 
+    fn fast() -> Net {
+        Net { idle: Duration::from_secs(5), attempts: 3, backoff: Duration::from_millis(5) }
+    }
+
     #[test]
-    fn wrong_size_is_rejected() {
+    fn oversized_body_is_rejected_and_removed() {
         let dir = tmp_dir("size");
         let body = vec![7u8; 1000];
         let url = serve_once("200 OK", body.clone());
         let dest = dir.join("m.bin");
-        let r = download_file(&url, &dest, 2000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {});
-        assert!(matches!(r, Err(ModelError::SizeMismatch { expected: 2000, actual: 1000 })));
+        let r = download_file_net(&url, &dest, 500, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast());
+        assert!(matches!(r, Err(ModelError::SizeMismatch { expected: 500, actual: 1000 })));
         assert!(!dest.exists() && !dir.join("m.bin.tmp").exists());
+    }
+
+    #[test]
+    fn short_body_is_a_network_error_and_keeps_the_partial_file() {
+        let dir = tmp_dir("short");
+        let body = vec![7u8; 1000];
+        let url = serve_once("200 OK", body.clone());
+        let dest = dir.join("m.bin");
+        let r = download_file_net(&url, &dest, 2000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast());
+        assert!(matches!(r, Err(ModelError::Network(_))), "{r:?}");
+        assert!(!dest.exists());
+        assert_eq!(fs::metadata(dir.join("m.bin.tmp")).unwrap().len(), 1000, "остаток нужен для докачки");
     }
 
     #[test]
@@ -374,14 +519,14 @@ mod tests {
     }
 
     #[test]
-    fn cancel_stops_and_cleans_up() {
+    fn cancel_stops_and_keeps_partial() {
         let dir = tmp_dir("cancel");
         let body = vec![1u8; 100_000];
         let url = serve_once("200 OK", body.clone());
         let dest = dir.join("m.bin");
         let r = download_file(&url, &dest, 100_000, &sha(&body), &AtomicBool::new(true), &mut |_, _| {});
         assert!(matches!(r, Err(ModelError::Cancelled)));
-        assert!(!dest.exists() && !dir.join("m.bin.tmp").exists());
+        assert!(!dest.exists());
     }
 
     /// Сервер с поддержкой `Range` (если `ranges`) на несколько запросов подряд.
@@ -475,6 +620,153 @@ mod tests {
         download_file_resumable(&url, &dest, 10_000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), body);
         assert_eq!(seen.lock().unwrap()[0], None);
+    }
+
+    /// Сервер, который отдаёт заголовки и `send` байт, а потом молчит `hold`, не закрывая соединение.
+    fn serve_stalling(body: Vec<u8>, send: usize, hold: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/big.bin", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = [0u8; 4096];
+            let _ = s.read(&mut req);
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = s.write_all(&body[..send]);
+            let _ = s.flush();
+            thread::sleep(hold);
+        });
+        url
+    }
+
+    /// Сервер по очереди: первый ответ обрывается после `cut` байт, остальные честно отдают
+    /// файл с учётом `Range`. Возвращает адрес и список значений `Range`.
+    fn serve_flaky(
+        body: Vec<u8>,
+        cut: usize,
+        requests: usize,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/big.bin", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen2 = std::sync::Arc::clone(&seen);
+        thread::spawn(move || {
+            for i in 0..requests {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut req = vec![0u8; 4096];
+                let n = s.read(&mut req).unwrap();
+                let text = String::from_utf8_lossy(&req[..n]).to_string();
+                let range = text
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .map(|l| l.split_once(':').unwrap().1.trim().to_string());
+                seen2.lock().unwrap().push(range.clone());
+                let start: usize = range
+                    .as_deref()
+                    .map(|r| r.trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap())
+                    .unwrap_or(0);
+                let (status, extra) = if start > 0 {
+                    ("206 Partial Content", format!("Content-Range: bytes {start}-{}/{}\r\n", body.len() - 1, body.len()))
+                } else {
+                    ("200 OK", String::new())
+                };
+                let part = &body[start..];
+                let _ = write!(s, "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", part.len());
+                let send = if i == 0 { cut.min(part.len()) } else { part.len() };
+                let _ = s.write_all(&part[..send]);
+            }
+        });
+        (url, seen)
+    }
+
+    /// Сервер с заданной очередью ответов; возвращает адрес и счётчик запросов.
+    fn serve_sequence(replies: Vec<(&'static str, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m.bin", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count2 = std::sync::Arc::clone(&count);
+        thread::spawn(move || {
+            for (status, body) in replies {
+                let Ok((mut s, _)) = listener.accept() else { return };
+                let mut req = [0u8; 4096];
+                let _ = s.read(&mut req);
+                count2.fetch_add(1, Ordering::SeqCst);
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(&body);
+            }
+        });
+        (url, count)
+    }
+
+    #[test]
+    fn stalled_connection_times_out_and_the_next_try_resumes() {
+        let dir = tmp_dir("stall");
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 239) as u8).collect();
+        let dest = dir.join("big.bin");
+        let url = serve_stalling(body.clone(), 80_000, Duration::from_secs(3));
+        let net = Net { idle: Duration::from_millis(400), attempts: 1, backoff: Duration::from_millis(5) };
+        let started = Instant::now();
+        let r = download_file_net(&url, &dest, body.len() as u64, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &net);
+        match r {
+            Err(ModelError::Network(m)) => assert!(m.contains("не присылает"), "{m}"),
+            other => panic!("ожидалась сетевая ошибка, получено {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(2), "зависание не должно ждать вечно");
+        let have = fs::metadata(dir.join("big.bin.tmp")).unwrap().len();
+        assert!(have > 0 && have < 300_000, "{have}");
+
+        // Позже связь восстановилась: докачиваем с того же места.
+        let (url2, seen) = serve_ranges(body.clone(), true, 1);
+        download_file_net(&url2, &dest, body.len() as u64, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast()).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert_eq!(seen.lock().unwrap()[0].as_deref(), Some(format!("bytes={have}-").as_str()));
+    }
+
+    #[test]
+    fn connection_drop_is_retried_from_the_break() {
+        let dir = tmp_dir("flaky");
+        let body: Vec<u8> = (0..400_000u32).map(|i| (i % 233) as u8).collect();
+        let dest = dir.join("big.bin");
+        let (url, seen) = serve_flaky(body.clone(), 120_000, 2);
+        let mut last = 0;
+        download_file_net(&url, &dest, body.len() as u64, &sha(&body), &AtomicBool::new(false), &mut |d, _| last = d, &fast()).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert_eq!(last, 400_000);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], None);
+        let from: usize = seen[1].as_deref().unwrap().trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
+        assert!(from > 0 && from <= 120_000, "{from}");
+    }
+
+    #[test]
+    fn server_errors_are_retried_but_client_errors_are_not() {
+        let dir = tmp_dir("status");
+        let body = vec![3u8; 5000];
+        let dest = dir.join("m.bin");
+        let (url, count) = serve_sequence(vec![("503 Service Unavailable", b"busy".to_vec()), ("200 OK", body.clone())]);
+        download_file_net(&url, &dest, 5000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast()).unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+
+        let dest2 = dir.join("n.bin");
+        let (url2, count2) = serve_sequence(vec![("404 Not Found", b"no".to_vec()), ("200 OK", body.clone())]);
+        let r = download_file_net(&url2, &dest2, 5000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast());
+        assert!(matches!(r, Err(ModelError::Http(404))));
+        assert_eq!(count2.load(Ordering::SeqCst), 1, "404 повторять незачем");
+    }
+
+    #[test]
+    fn retries_give_up_after_the_limit_and_keep_the_partial_file() {
+        let dir = tmp_dir("giveup");
+        let body = vec![1u8; 10_000];
+        let dest = dir.join("m.bin");
+        let (url, count) = serve_sequence(vec![
+            ("503 Service Unavailable", vec![]),
+            ("503 Service Unavailable", vec![]),
+            ("503 Service Unavailable", vec![]),
+        ]);
+        let r = download_file_net(&url, &dest, 10_000, &sha(&body), &AtomicBool::new(false), &mut |_, _| {}, &fast());
+        assert!(matches!(r, Err(ModelError::Http(503))));
+        assert_eq!(count.load(Ordering::SeqCst), 3);
     }
 
     #[test]

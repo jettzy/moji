@@ -53,6 +53,66 @@ pub struct Context<'a> {
     pub ollama_dir: Option<&'a Path>,
 }
 
+/// Свободное место на диске, где лежит `path` (берётся ближайший существующий каталог).
+/// `None`, если узнать не удалось: тогда скачивание не блокируется.
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        unsafe extern "system" {
+            fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        }
+        let mut dir = path.to_path_buf();
+        while !dir.exists() {
+            if !dir.pop() {
+                return None;
+            }
+        }
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut avail = 0u64;
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(avail)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Сколько места нужно под компонент: файл при скачивании плюс распакованная копия (архивы)
+/// и запас на временные файлы.
+pub fn space_needed(id: &str, size: u64) -> u64 {
+    const MARGIN: u64 = 300_000_000;
+    let factor_x10: u64 = match id {
+        LLAMA => 25,
+        CUDA => 23,
+        DIARIZE | SEARCH => 15,
+        _ => 10,
+    };
+    size * factor_x10 / 10 + MARGIN
+}
+
+fn gb(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1_000_000_000.0).replace('.', ",")
+}
+
+/// Проверка перед скачиванием: места должно хватить, иначе сообщение для пользователя.
+pub fn ensure_space(dir: &Path, id: &str, size: u64) -> Result<(), String> {
+    if size == 0 {
+        return Ok(());
+    }
+    let need = space_needed(id, size);
+    match free_space(dir) {
+        Some(free) if free < need => Err(format!(
+            "Не хватает места на диске: нужно около {} ГБ, свободно {} ГБ. Освободите место и повторите.",
+            gb(need),
+            gb(free)
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Драйвер NVIDIA установлен (на Windows это `nvcuda.dll`). Без него CUDA-сборка бесполезна.
 pub fn nvidia_driver_present() -> bool {
     cfg!(windows) && Path::new(r"C:\Windows\System32\nvcuda.dll").is_file()
@@ -213,6 +273,9 @@ pub fn install_component(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
     let models = ctx.storage.models_dir();
+    if let Some(c) = components(ctx).into_iter().find(|c| c.id == id) {
+        ensure_space(ctx.storage.root(), id, c.size)?;
+    }
     match id {
         WHISPER => {
             download_model(&ctx.settings.whisper_model, &models, cancel, progress)
@@ -337,6 +400,21 @@ mod tests {
         assert_eq!(o.total(), 40);
         assert_eq!(o.done("a", 4), 4);
         assert_eq!(o.done("b", 5), 15);
+    }
+
+    #[test]
+    fn space_check_uses_download_plus_unpacked_copy() {
+        assert_eq!(space_needed(WHISPER, 1_000_000_000), 1_300_000_000);
+        assert_eq!(space_needed(CUDA, 1_000_000_000), 2_600_000_000);
+        assert_eq!(space_needed(LLAMA, 1_000_000_000), 2_800_000_000);
+        // Нечего скачивать: проверка не нужна.
+        assert!(ensure_space(Path::new("."), WHISPER, 0).is_ok());
+        // Места на диске заведомо не хватит: сообщение называет нужное и свободное.
+        if free_space(Path::new(".")).is_some() {
+            let err = ensure_space(Path::new("."), WHISPER, u64::MAX / 100).unwrap_err();
+            assert!(err.contains("Не хватает места") && err.contains("ГБ"), "{err}");
+        }
+        assert_eq!(gb(6_716_356_800), "6,7");
     }
 
     #[test]

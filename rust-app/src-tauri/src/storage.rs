@@ -345,9 +345,10 @@ impl Storage {
     /// Возвращает число удалённых файлов. Вызывать при старте.
     pub fn cleanup_tmp(&self) -> Result<usize, StorageError> {
         let mut removed = remove_tmp_in(&self.root)?;
-        // Недокачанные модели лежат в `models/*.tmp`.
+        // Недокачанные модели лежат в `models/*.tmp`: из них скачивание продолжается,
+        // поэтому удаляем только давно брошенные.
         if self.models_dir().is_dir() {
-            removed += remove_tmp_in(&self.models_dir())?;
+            removed += remove_stale_tmp_in(&self.models_dir(), STALE_DOWNLOAD)?;
         }
         for entry in fs::read_dir(self.records_dir())? {
             let entry = entry?;
@@ -357,6 +358,27 @@ impl Storage {
         }
         Ok(removed)
     }
+}
+
+/// Недокачанный файл старше этого срока считается брошенным.
+const STALE_DOWNLOAD: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
+
+fn remove_stale_tmp_in(dir: &Path, max_age: std::time::Duration) -> Result<usize, StorageError> {
+    let mut removed = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let is_tmp = path.extension().and_then(|e| e.to_str()) == Some(TMP_EXT);
+        if !is_tmp || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let age = entry.metadata()?.modified().ok().and_then(|m| m.elapsed().ok()).unwrap_or_default();
+        if age >= max_age {
+            fs::remove_file(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 fn remove_tmp_in(dir: &Path) -> Result<usize, StorageError> {
@@ -490,8 +512,14 @@ mod tests {
         fs::create_dir_all(st.models_dir()).unwrap();
         fs::write(st.models_dir().join("ggml-small.bin.tmp"), "x").unwrap();
         fs::write(st.models_dir().join("ggml-small.bin"), "x").unwrap();
+        // Свежий остаток скачивания остаётся для докачки, давний (старше 14 дней) удаляется.
+        let old = fs::File::create(st.models_dir().join("old.bin.tmp")).unwrap();
+        old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(15 * 24 * 3600)).unwrap();
+        drop(old);
 
         assert_eq!(st.cleanup_tmp().unwrap(), 4);
+        assert!(st.models_dir().join("ggml-small.bin.tmp").exists());
+        assert!(!st.models_dir().join("old.bin.tmp").exists());
         assert!(st.models_dir().join("ggml-small.bin").exists());
         assert!(dir.join("source.mp3").exists());
         assert!(dir.join("meta.json").exists());

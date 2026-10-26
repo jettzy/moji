@@ -135,6 +135,17 @@ function askPanel(meta, player) {
     );
   };
 
+  /** Пузырь ожидания: бегущие точки, этап («Запускаю модель») и кнопка «Остановить». */
+  let stageEl = null;
+  const statusBubble = () => {
+    stageEl = h("span.t-subtitle.muted", null, T.ask.searching);
+    return h("div.bubble.bubble--bot.bubble--status", { role: "status", "aria-live": "polite" },
+      h("span.bubble--typing", null, h("i"), h("i"), h("i")),
+      stageEl,
+      h("button.btn.btn--small", { type: "button", onclick: stop }, icon("x", 16), T.ask.stop),
+    );
+  };
+
   const empty = () =>
     h("div.ask__empty", null,
       h("p", null, T.ask.empty),
@@ -146,14 +157,42 @@ function askPanel(meta, player) {
     clearBtn.hidden = !messages.length || busy;
     if (!messages.length && !busy) log.append(empty());
     else log.append(...messages.map(bubble));
-    if (busy) log.append(h("div.bubble.bubble--bot.bubble--typing", { role: "status", "aria-label": T.ask.searching }, h("i"), h("i"), h("i")));
+    if (busy) log.append(statusBubble());
     log.scrollTop = log.scrollHeight;
+    // Высота пузыря ожидания устанавливается после раскладки: докручиваем ещё раз.
+    requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
+  }
+
+  /** Номер текущего вопроса: ответ на остановленный вопрос отбрасывается. */
+  let turn = 0;
+  let pending = "";
+  const onStage = (e) => {
+    if (e.detail.id === meta.id && stageEl) stageEl.textContent = T.ask.stage[e.detail.stage] ?? T.ask.searching;
+  };
+
+  /** Останавливает ответ: вопрос убирается из истории и возвращается в поле ввода. */
+  function stop() {
+    if (!busy) return;
+    turn += 1;
+    document.removeEventListener("ask-stage", onStage);
+    api.cancelAsk(meta.id).catch(() => {});
+    busy = false;
+    send.disabled = false;
+    const chats = get().chats;
+    set({ chats: { ...chats, [meta.id]: (chats[meta.id] ?? []).slice(0, -1) } });
+    input.value = pending;
+    paint();
+    input.focus();
+    notify(T.ask.stopped);
   }
 
   async function submit(question) {
     question = question.trim();
     if (!question || busy) return;
     input.value = "";
+    pending = question;
+    const mine = ++turn;
+    document.addEventListener("ask-stage", onStage);
     busy = true;
     send.disabled = true;
     const chats = get().chats;
@@ -166,6 +205,8 @@ function askPanel(meta, player) {
     } catch (e) {
       reply = { role: "bot", text: String(e?.message ?? e), hits: [], error: true };
     }
+    if (mine !== turn) return;
+    document.removeEventListener("ask-stage", onStage);
     busy = false;
     send.disabled = false;
     const now = get().chats;

@@ -260,6 +260,11 @@ export const actions = {
     if (["done", "error", "cancelled"].includes(event.state)) actions.setupRefresh();
   },
 
+  /** Этап ответа на вопрос от бэкенда: панель вопросов слушает событие документа. */
+  onAskStage(event) {
+    document.dispatchEvent(new CustomEvent("ask-stage", { detail: event }));
+  },
+
   /** События очереди от бэкенда. */
   onState({ id, status, error }) {
     const state = get();

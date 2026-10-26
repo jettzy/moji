@@ -40,6 +40,8 @@ pub enum ClientError {
     Http { status: u16, body: String },
     /// Ответ не похож на ответ чат-модели.
     BadResponse(String),
+    /// Пользователь остановил ответ.
+    Cancelled,
 }
 
 impl ClientError {
@@ -48,7 +50,7 @@ impl ClientError {
         match self {
             Self::Network(_) | Self::Timeout(_) => true,
             Self::Http { status, .. } => *status >= 500 || *status == 429,
-            Self::BadResponse(_) => false,
+            Self::BadResponse(_) | Self::Cancelled => false,
         }
     }
 }
@@ -62,6 +64,7 @@ impl fmt::Display for ClientError {
                 write!(f, "языковая модель вернула ошибку {status}: {body}")
             }
             Self::BadResponse(e) => write!(f, "непонятный ответ языковой модели: {e}"),
+            Self::Cancelled => write!(f, "ответ остановлен"),
         }
     }
 }

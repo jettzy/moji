@@ -100,6 +100,7 @@ pub fn answer_general(
     question: &str,
     segments: &[Segment],
     client: &ChatClient,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<String, ClientError> {
     let mut lines = transcript_lines(segments);
     let mut is_notes = false;
@@ -112,6 +113,9 @@ pub fn answer_general(
         let parts = chunks.len();
         let mut notes = Vec::new();
         for (i, chunk) in chunks.iter().enumerate() {
+            if cancelled() {
+                return Err(ClientError::Cancelled);
+            }
             let note = client.complete(&notes_messages(question, i + 1, parts, chunk), NOTES_TOKENS)?;
             let note = note.trim();
             if !note.is_empty() && note.to_lowercase().trim_end_matches('.') != "нет" {
@@ -365,7 +369,7 @@ mod tests {
     fn short_transcript_goes_to_the_model_in_one_request() {
         let (url, count) = serve(vec![Reply::ok_chat("Говорят о погоде [0:00].")]);
         let segs = [seg(0, 5000, "Сегодня тепло.", None)];
-        let a = answer_general("О чём запись?", &segs, &client(&url)).unwrap();
+        let a = answer_general("О чём запись?", &segs, &client(&url), &|| false).unwrap();
         assert_eq!(a, "Говорят о погоде [0:00].");
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
@@ -377,10 +381,23 @@ mod tests {
         let parts = chunk_lines(&transcript_lines(&segs), CHUNK_CHARS).len();
         assert!(parts > 1);
         let (url, count) = serve(vec![Reply::ok_chat("[0:00] выписка"), Reply::ok_chat("[0:00] выписка")]);
-        let a = answer_general("О чём запись?", &segs, &client(&url)).unwrap();
+        let a = answer_general("О чём запись?", &segs, &client(&url), &|| false).unwrap();
         assert!(a.contains("выписка"));
         // Каждая часть и один итоговый запрос.
         assert_eq!(count.load(Ordering::SeqCst), parts + 1);
+    }
+
+    #[test]
+    fn stopping_between_parts_cancels_without_further_requests() {
+        let text = "слово ".repeat(400);
+        let segs: Vec<Segment> = (0..30).map(|i| seg(i * 10_000, i * 10_000 + 9000, &text, None)).collect();
+        let (url, count) = serve(vec![Reply::ok_chat("[0:00] выписка")]);
+        // Первая часть читается, перед второй пользователь нажимает «Остановить».
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancelled = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+        let r = answer_general("О чём запись?", &segs, &client(&url), &cancelled);
+        assert!(matches!(r, Err(ClientError::Cancelled)));
+        assert_eq!(count.load(Ordering::SeqCst), 1, "после остановки новых запросов нет");
     }
 
     #[test]
@@ -388,7 +405,7 @@ mod tests {
         let text = "слово ".repeat(400);
         let segs: Vec<Segment> = (0..30).map(|i| seg(i * 10_000, i * 10_000 + 9000, &text, None)).collect();
         let (url, count) = serve(vec![Reply::ok_chat("нет")]);
-        let a = answer_general("Кто купил машину?", &segs, &client(&url)).unwrap();
+        let a = answer_general("Кто купил машину?", &segs, &client(&url), &|| false).unwrap();
         assert_eq!(a, crate::llm::answer::NOT_FOUND);
         let parts = chunk_lines(&transcript_lines(&segs), CHUNK_CHARS).len();
         assert_eq!(count.load(Ordering::SeqCst), parts);
@@ -397,7 +414,7 @@ mod tests {
     #[test]
     fn model_failure_is_an_error() {
         let (url, _) = serve(vec![Reply::status("500 Internal Server Error", "сбой")]);
-        let r = answer_general("О чём?", &[seg(0, 1000, "Привет.", None)], &client(&url));
+        let r = answer_general("О чём?", &[seg(0, 1000, "Привет.", None)], &client(&url), &|| false);
         assert!(r.is_err());
     }
 

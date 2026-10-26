@@ -20,7 +20,7 @@ use crate::llm::client::{ChatClient, DEFAULT_RETRIES, REQUEST_TIMEOUT};
 use crate::llm::models::resolve;
 use crate::llm::server::{LlamaServer, READY_TIMEOUT, ServerConfig};
 use crate::queue::pipeline::Pipeline;
-use crate::queue::{Processor, Queue, Sink};
+use crate::queue::{AskStage, Event, Processor, Queue, Sink};
 use crate::search::embed::{Embedder, EmbeddingIndex, cache_dir};
 use crate::search::index::{Hit, SearchIndex};
 use crate::settings::Settings;
@@ -153,6 +153,10 @@ struct Inner {
     ollama_dir: Option<PathBuf>,
     llm: Mutex<Option<Llm>>,
     embedder: Mutex<Option<Embedder>>,
+    /// Получатель событий интерфейса (этапы ответа на вопрос).
+    sink: Sink,
+    /// Флаги отмены идущих ответов по id записи.
+    asks: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Идёт скачивание компонентов (экран первого запуска).
     setup_busy: AtomicBool,
     setup_cancel: AtomicBool,
@@ -193,7 +197,7 @@ impl Service {
         ollama_dir: Option<PathBuf>,
         sink: Sink,
     ) -> Result<Self, ServiceError> {
-        let queue = Queue::start(storage.clone(), processor, sink)?;
+        let queue = Queue::start(storage.clone(), processor, sink.clone())?;
         Ok(Self(Arc::new(Inner {
             storage,
             settings,
@@ -202,6 +206,8 @@ impl Service {
             ollama_dir,
             llm: Mutex::new(None),
             embedder: Mutex::new(None),
+            sink,
+            asks: Mutex::new(HashMap::new()),
             setup_busy: AtomicBool::new(false),
             setup_cancel: AtomicBool::new(false),
         })))
@@ -546,7 +552,36 @@ impl Service {
 
     /// Отвечает на вопрос по записи: гибридный поиск, затем языковая модель.
     /// Если модель недоступна, ответ собирается из найденных фраз (`llm_error` объясняет почему).
+    /// Ход ответа виден по событиям `ask_stage`; `cancel_ask` останавливает его между этапами.
     pub fn ask(&self, id: &str, question: &str) -> Result<AskResult, ServiceError> {
+        let flag = Arc::new(AtomicBool::new(false));
+        // Новый вопрос по той же записи отменяет прежний, который ещё не закончился.
+        if let Some(old) = lock(&self.0.asks).insert(id.to_string(), flag.clone()) {
+            old.store(true, Ordering::SeqCst);
+        }
+        let result = self.ask_inner(id, question, &flag);
+        let mut asks = lock(&self.0.asks);
+        if asks.get(id).is_some_and(|f| Arc::ptr_eq(f, &flag)) {
+            asks.remove(id);
+        }
+        result
+    }
+
+    /// Останавливает ответ на вопрос по записи. Текущий запрос к модели дорабатывает до конца,
+    /// но следующие шаги (проход по частям записи, смысловая часть ответа) не выполняются.
+    pub fn cancel_ask(&self, id: &str) {
+        if let Some(flag) = lock(&self.0.asks).get(id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn stage(&self, id: &str, stage: AskStage) {
+        (self.0.sink)(Event::Ask { id: id.to_string(), stage });
+    }
+
+    fn ask_inner(&self, id: &str, question: &str, cancel: &AtomicBool) -> Result<AskResult, ServiceError> {
+        let stopped = || cancel.load(Ordering::SeqCst);
+        let cancelled = || msg("Ответ остановлен.");
         let question = question.trim();
         if question.is_empty() {
             return Err(msg("Введите вопрос."));
@@ -561,20 +596,36 @@ impl Service {
         let segments = transcript.segments;
         // Общий вопрос («О чём запись?») по фразам не найти: ему нужна вся расшифровка.
         let general = general::is_general(question);
-        let hits = if general { Vec::new() } else { self.search_hits(id, &record_dir, &segments, question) };
+        let hits = if general {
+            Vec::new()
+        } else {
+            self.stage(id, AskStage::Searching);
+            self.search_hits(id, &record_dir, &segments, question)
+        };
+        if stopped() {
+            return Err(cancelled());
+        }
 
-        let (client, llm_device, llm_error) = match self.ensure_llm() {
+        let (client, llm_device, llm_error) = match self.ensure_llm(&|| self.stage(id, AskStage::StartingModel)) {
             Ok((url, device)) => {
                 (Some(ChatClient::new(&url, REQUEST_TIMEOUT, DEFAULT_RETRIES)), Some(device), None)
             }
             Err(e) => (None, None, Some(e)),
         };
+        if stopped() {
+            return Err(cancelled());
+        }
 
         if hits.is_empty() {
             // Ничего не нашли по словам или вопрос общий: читаем запись целиком.
-            return Ok(self.ask_whole(question, &segments, client.as_ref(), llm_device, llm_error));
+            self.stage(id, AskStage::Reading);
+            return self.ask_whole(question, &segments, client.as_ref(), llm_device, llm_error, &stopped);
         }
+        self.stage(id, AskStage::Answering);
         let mut answer = answer::answer(question, &hits, client.as_ref());
+        if stopped() {
+            return Err(cancelled());
+        }
         if answer.llm_error.is_none() {
             answer.llm_error = llm_error;
         }
@@ -613,16 +664,18 @@ impl Service {
         client: Option<&ChatClient>,
         llm_device: Option<Device>,
         llm_error: Option<String>,
-    ) -> AskResult {
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<AskResult, ServiceError> {
         let mut error = llm_error;
         if let Some(client) = client {
-            match general::answer_general(question, segments, client) {
+            match general::answer_general(question, segments, client, stopped) {
                 Ok(text) if !text.trim().is_empty() => {
                     let (text, hits) = general::parse_answer(&text, segments);
                     let answer = Answer { text, source: answer::Source::Llm, llm_error: None };
-                    return AskResult { answer, hits, llm_device, general: true };
+                    return Ok(AskResult { answer, hits, llm_device, general: true });
                 }
                 Ok(_) => error = Some("языковая модель вернула пустой ответ".to_string()),
+                Err(crate::llm::client::ClientError::Cancelled) => return Err(msg("Ответ остановлен.")),
                 Err(e) => error = Some(e.to_string()),
             }
         }
@@ -631,17 +684,17 @@ impl Service {
         let note = if note.is_empty() { None } else { Some(note) };
         let text = if hits.is_empty() { text } else { format!("Ответить по всей записи без языковой модели нельзя. Вот отрывки из разных мест записи:
 {text}") };
-        AskResult {
+        Ok(AskResult {
             answer: Answer { text, source: answer::Source::Extractive, llm_error: note },
             hits,
             llm_device,
             general: true,
-        }
+        })
     }
 
     /// Запускает llama-server, если он ещё не запущен с текущими настройками.
     /// Возвращает адрес и устройство или текст, почему модель недоступна.
-    fn ensure_llm(&self) -> Result<(String, Device), String> {
+    fn ensure_llm(&self, on_start: &dyn Fn()) -> Result<(String, Device), String> {
         let settings = lock(&self.0.settings).clone();
         let key = (settings.llm.clone(), settings.device);
         let mut slot = lock(&self.0.llm);
@@ -652,6 +705,7 @@ impl Service {
         }
         // Смена модели или упавший процесс: старый сервер останавливается до запуска нового.
         *slot = None;
+        on_start();
 
         let model = resolve(&settings.llm, &self.0.storage.models_dir(), self.0.ollama_dir.as_deref())
             .map_err(|e| format!("языковая модель не готова: {e}"))?;
@@ -967,6 +1021,49 @@ mod tests {
         assert!(svc.ask(&busy.id, "что").unwrap_err().to_string().contains("не расшифрована"));
         assert!(svc.ask(&busy.id, "  ").unwrap_err().to_string().contains("вопрос"));
         svc.shutdown();
+    }
+
+    #[test]
+    fn ask_reports_stages_and_a_new_question_cancels_the_old_one() {
+        use std::sync::atomic::AtomicBool;
+        let dir = TempDir::new("stages");
+        let st = Storage::open(&dir.0).unwrap();
+        let events: Arc<Mutex<Vec<(String, AskStage)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let sink: Sink = Arc::new(move |e| {
+            if let Event::Ask { id, stage } = e {
+                seen.lock().unwrap().push((id, stage));
+            }
+        });
+        let svc = Service::with_processor(
+            st.clone(),
+            Arc::new(Mutex::new(Settings::default())),
+            Fake { storage: st },
+            Some("ffmpeg".into()),
+            None,
+            sink,
+        )
+        .unwrap();
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+
+        // Общий вопрос не ищет по словам (поиск стал бы загружать модель эмбеддингов).
+        // Языковой модели нет: ответ собирается без неё, но этапы всё равно сообщаются.
+        let r = svc.ask(&meta.id, "О чём запись?").unwrap();
+        assert!(r.answer.llm_error.is_some());
+        let got: Vec<AskStage> = events.lock().unwrap().iter().map(|(_, s)| *s).collect();
+        assert_eq!(got, vec![AskStage::StartingModel, AskStage::Reading]);
+        assert!(events.lock().unwrap().iter().all(|(id, _)| id == &meta.id));
+
+        // Остановка без идущего ответа ничего не ломает, флаг убирается после ответа.
+        svc.cancel_ask(&meta.id);
+        svc.cancel_ask("нет-такой");
+        assert!(svc.0.asks.lock().unwrap().is_empty());
+
+        // Остановленный до начала ответ не возвращает результат.
+        let flag = AtomicBool::new(true);
+        let err = svc.ask_inner(&meta.id, "О чём запись?", &flag).unwrap_err();
+        assert!(err.to_string().contains("остановлен"), "{err}");
     }
 
     #[test]

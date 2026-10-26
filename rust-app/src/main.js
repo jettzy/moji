@@ -59,6 +59,7 @@ async function start() {
   await listen("state", actions.onState);
   await listen("progress", actions.onProgress);
   await listen("setup", actions.onSetup);
+  await listen("ask_stage", actions.onAskStage);
   await listenDrop((paths) => paths.length && actions.uploadMany(paths));
   try {
     set({ records: await api.list() });

@@ -351,6 +351,8 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 .bubble--user { align-self: flex-end; background: var(--accent-fill); color: var(--on-accent); border-bottom-right-radius: var(--ui-radius-4); }
 .bubble--bot { align-self: flex-start; background: var(--field); border-bottom-left-radius: var(--ui-radius-4); white-space: pre-wrap; }
 .bubble--bot .hits { white-space: normal; }
+.bubble--status .bubble--typing { padding: 0; }
+.bubble--status { display: flex; align-items: center; gap: var(--ui-space-10); flex-wrap: wrap; }
 .bubble--typing { display: inline-flex; gap: 4px; padding: var(--ui-space-14); }
 .bubble--typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--primary-40); animation: pulse 1s ease-in-out infinite; }
 .bubble--typing i:nth-child(2) { animation-delay: .15s; }

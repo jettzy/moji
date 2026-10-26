@@ -27,6 +27,7 @@ export const api = {
   setupStatus: () => call("setup_status"),
   setupInstall: (ids) => call("setup_install", { ids }),
   setupCancel: () => call("setup_cancel"),
+  cancelAsk: (id) => call("cancel_ask", { id }),
   getChat: (id) => call("get_chat", { id }),
   saveChat: (id, messages) => call("save_chat", { id, messages }),
   renameRecord: (id, name) => call("rename_record", { id, name }),

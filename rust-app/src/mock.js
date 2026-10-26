@@ -35,11 +35,12 @@ let settings = {
   llm: { catalog: "gemma-4-12b" },
 };
 
-const listeners = { state: new Set(), progress: new Set(), setup: new Set() };
+const listeners = { state: new Set(), progress: new Set(), setup: new Set(), ask_stage: new Set() };
 export function listen(name, fn) {
   listeners[name].add(fn);
   return () => listeners[name].delete(fn);
 }
+const askCancelled = new Set();
 const emit = (name, payload) => listeners[name].forEach((fn) => fn(payload));
 
 
@@ -191,9 +192,20 @@ const handlers = {
     find(id).status = "interrupted";
     emit("state", { id, status: "interrupted", error: null });
   },
+  async cancel_ask({ id }) {
+    askCancelled.add(id);
+  },
   async ask({ id, question }) {
-    await wait(1100);
+    askCancelled.delete(id);
     find(id);
+    // Этапы ответа, как у настоящего бэкенда: поиск, запуск модели, чтение или ответ.
+    const general = /о чём|о чем|кратко|итог|решени|перескаж/i.test(question);
+    const stages = general ? ["starting_model", "reading"] : ["searching", "starting_model", "answering"];
+    for (const stage of stages) {
+      emit("ask_stage", { id, stage });
+      await wait(900);
+      if (askCancelled.has(id)) throw new Error("Ответ остановлен.");
+    }
     if (/деньг|бюджет|стоим|сумм|трист/i.test(question)) {
       return {
         text: "На тестирование просят дополнительно 300 тысяч рублей, половина уйдёт на устройства для лаборатории. Закупку решили сделать до конца месяца, ответственный — Игорь.",

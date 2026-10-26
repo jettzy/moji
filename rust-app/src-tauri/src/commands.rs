@@ -83,6 +83,12 @@ pub async fn clip(
     .map(|p| p.display().to_string())
 }
 
+/// Останавливает ответ на вопрос по записи (если он идёт).
+#[tauri::command]
+pub fn cancel_ask(service: State<'_, Service>, id: String) {
+    service.cancel_ask(&id);
+}
+
 #[tauri::command]
 pub fn transcript_txt(service: State<'_, Service>, id: String) -> Result<String, String> {
     service.transcript_txt(&id).map_err(text)
@@ -198,6 +204,7 @@ pub fn emit_event(app: &tauri::AppHandle, event: crate::queue::Event) {
         Event::State { id, status, error } => {
             app.emit("state", serde_json::json!({ "id": id, "status": status, "error": error }))
         }
+        Event::Ask { id, stage } => app.emit("ask_stage", serde_json::json!({ "id": id, "stage": stage })),
         Event::Progress { id, progress } => app.emit(
             "progress",
             serde_json::json!({

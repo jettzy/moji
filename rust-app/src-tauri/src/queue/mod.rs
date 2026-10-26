@@ -67,6 +67,22 @@ pub enum Event {
     /// Статус записи изменился.
     State { id: String, status: Status, error: Option<String> },
     Progress { id: String, progress: Progress },
+    /// Этап ответа на вопрос по записи («Запускаю модель», «Читаю запись»).
+    Ask { id: String, stage: AskStage },
+}
+
+/// Этапы ответа на вопрос, которые видит пользователь.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskStage {
+    /// Ищу подходящие места в записи.
+    Searching,
+    /// Запускается языковая модель (первый вопрос или смена настроек).
+    StartingModel,
+    /// Модель читает запись целиком (общий вопрос или нет совпадений по словам).
+    Reading,
+    /// Модель пишет ответ по найденным местам.
+    Answering,
 }
 
 /// Получатель событий. Вызывается из потоков очереди, не должен блокироваться надолго.

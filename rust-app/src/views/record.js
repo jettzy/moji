@@ -107,6 +107,7 @@ function header(meta, extra) {
 function askPanel(meta, player) {
   const log = h("div.ask__log");
   const input = h("input.field", { type: "text", placeholder: T.ask.placeholder, autocomplete: "off", "aria-label": T.ask.label });
+  const clearBtn = h("button.btn.btn--icon.btn--tiny", { type: "button", hidden: true, "aria-label": T.ask.clear, title: T.ask.clear, onclick: async () => { if (await actions.clearChat(meta.id)) paint(); } }, icon("bin", 16));
   const send = h("button.btn.btn--primary.btn--send", { type: "submit", "aria-label": T.ask.send, title: T.ask.send }, icon("arrow-up", 20));
   let busy = false;
 
@@ -142,6 +143,7 @@ function askPanel(meta, player) {
   function paint() {
     clear(log);
     const messages = get().chats[meta.id] ?? [];
+    clearBtn.hidden = !messages.length || busy;
     if (!messages.length && !busy) log.append(empty());
     else log.append(...messages.map(bubble));
     if (busy) log.append(h("div.bubble.bubble--bot.bubble--typing", { role: "status", "aria-label": T.ask.searching }, h("i"), h("i"), h("i")));
@@ -162,18 +164,20 @@ function askPanel(meta, player) {
       const r = await api.ask(meta.id, question);
       reply = { role: "bot", text: r.text, hits: r.hits, note: r.llm_error, general: r.general };
     } catch (e) {
-      reply = { role: "bot", text: String(e?.message ?? e), hits: [] };
+      reply = { role: "bot", text: String(e?.message ?? e), hits: [], error: true };
     }
     busy = false;
     send.disabled = false;
     const now = get().chats;
     set({ chats: { ...now, [meta.id]: [...(now[meta.id] ?? []), reply] } });
     paint();
+    actions.saveChat(meta.id);
   }
 
   const form = h("form.ask__form", { onsubmit: (e) => { e.preventDefault(); submit(input.value); } }, input, send);
   paint();
-  return h("aside.panel.panel--sticky", null, h("div.ask", null, h("h2.t-title-20", null, T.ask.title), log, form));
+  actions.loadChat(meta.id).then(paint);
+  return h("aside.panel.panel--sticky", null, h("div.ask", null, h("div.ask__head", null, h("h2.t-title-20", null, T.ask.title), clearBtn), log, form));
 }
 
 export function mountRecord(root) {

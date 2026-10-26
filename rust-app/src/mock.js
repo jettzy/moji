@@ -154,6 +154,20 @@ const handlers = {
     records.unshift(meta);
     return meta;
   },
+  async get_chat({ id }) {
+    try {
+      return JSON.parse(localStorage.getItem(`mock-chat-${id}`) ?? "[]");
+    } catch {
+      return [];
+    }
+  },
+  async save_chat({ id, messages }) {
+    try {
+      localStorage.setItem(`mock-chat-${id}`, JSON.stringify(messages));
+    } catch {
+      // Заглушка: без хранилища история живёт до закрытия вкладки.
+    }
+  },
   async rename_record({ id, name }) {
     const r = find(id);
     const next = String(name).split(/\s+/).filter(Boolean).join(" ");

@@ -73,6 +73,8 @@ pub fn run() {
             commands::clip,
             commands::transcript_txt,
             commands::export_transcript,
+            commands::get_chat,
+            commands::save_chat,
             commands::rename_record,
             commands::set_speaker_names,
             commands::audio_path,

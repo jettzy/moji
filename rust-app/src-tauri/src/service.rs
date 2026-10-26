@@ -318,6 +318,29 @@ impl Service {
         Ok(export::to_txt(&meta.name, &transcript, &meta.speaker_names))
     }
 
+    /// История вопросов записи (формат сообщений задаёт интерфейс).
+    pub fn chat(&self, id: &str) -> Result<Vec<serde_json::Value>, ServiceError> {
+        self.0.storage.read_meta(id)?;
+        Ok(self.0.storage.read_chat(id)?)
+    }
+
+    /// Сохраняет историю вопросов. Не больше 500 сообщений и 2 МБ; каждое — объект с `role` и текстом.
+    pub fn save_chat(&self, id: &str, messages: Vec<serde_json::Value>) -> Result<(), ServiceError> {
+        const MAX_MESSAGES: usize = 500;
+        const MAX_BYTES: usize = 2 * 1024 * 1024;
+        self.0.storage.read_meta(id)?;
+        let valid = |m: &serde_json::Value| {
+            matches!(m.get("role").and_then(|r| r.as_str()), Some("user" | "bot")) && m.get("text").is_some_and(|t| t.is_string())
+        };
+        if messages.len() > MAX_MESSAGES || !messages.iter().all(valid) {
+            return Err(msg("История вопросов в неверном формате."));
+        }
+        if serde_json::to_vec(&messages).map_or(true, |b| b.len() > MAX_BYTES) {
+            return Err(msg("История вопросов слишком большая."));
+        }
+        Ok(self.0.storage.write_chat(id, &messages)?)
+    }
+
     /// Переименовывает запись. Имя очищается от лишних пробелов; пустое и длиннее 200 знаков отклоняется.
     pub fn rename(&self, id: &str, name: &str) -> Result<Meta, ServiceError> {
         const MAX_LEN: usize = 200;
@@ -862,6 +885,25 @@ mod tests {
 [0:00]"));
         assert!(svc.export_transcript(&meta.id, "doc", &dir.0.join("x")).is_err());
         assert!(!dir.0.join("out.tmp-export").exists());
+    }
+
+    #[test]
+    fn chat_is_saved_validated_and_removed_with_record() {
+        let dir = TempDir::new("chat");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        assert!(svc.chat(&meta.id).unwrap().is_empty());
+        let msgs = vec![serde_json::json!({"role": "user", "text": "Что решили?"}), serde_json::json!({"role": "bot", "text": "Срок.", "hits": []})];
+        svc.save_chat(&meta.id, msgs.clone()).unwrap();
+        assert_eq!(svc.chat(&meta.id).unwrap(), msgs);
+        assert!(svc.save_chat(&meta.id, vec![serde_json::json!({"role": "admin", "text": "x"})]).is_err());
+        assert!(svc.save_chat(&meta.id, vec![serde_json::json!({"role": "user"})]).is_err());
+        assert!(svc.save_chat(&meta.id, vec![serde_json::json!({"role": "user", "text": "x"}); 501]).is_err());
+        assert!(svc.save_chat("нет-такой", vec![]).is_err());
+        assert_eq!(svc.chat(&meta.id).unwrap(), msgs, "отклонённое не затёрло историю");
+        svc.delete(&meta.id).unwrap();
+        assert!(svc.chat(&meta.id).is_err());
     }
 
     #[test]

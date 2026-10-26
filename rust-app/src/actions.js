@@ -76,6 +76,37 @@ export const actions = {
     else if (added > 1) notify(T.files.uploadedMany(added));
   },
 
+  /** Загружает сохранённую историю вопросов записи в `chats` (один раз за сеанс). */
+  loadChat(id) {
+    if (id in get().chats) return Promise.resolve();
+    return guard(async () => {
+      const messages = await api.getChat(id);
+      // За время загрузки пользователь мог уже задать вопрос: тогда его сообщения важнее.
+      if (!(id in get().chats)) set({ chats: { ...get().chats, [id]: messages } });
+    });
+  },
+
+  /** Сохраняет историю вопросов записи. Ответы-ошибки не сохраняются. */
+  saveChat(id) {
+    const messages = (get().chats[id] ?? []).filter((m) => !m.error);
+    return guard(() => api.saveChat(id, messages));
+  },
+
+  /** Очищает историю вопросов после подтверждения. Возвращает `true`, если очистили. */
+  async clearChat(id) {
+    const ok = await confirmDialog({
+      title: T.ask.clearTitle,
+      text: T.ask.clearText,
+      confirm: T.ask.clearConfirm,
+      cancel: T.confirmDelete.cancel,
+      danger: true,
+    });
+    if (!ok) return false;
+    set({ chats: { ...get().chats, [id]: [] } });
+    await actions.saveChat(id);
+    return true;
+  },
+
   /** Переименовывает запись. Открытая запись и список обновляются на месте. Возвращает новое имя или `undefined`. */
   renameRecord(id, name) {
     return guard(async () => {

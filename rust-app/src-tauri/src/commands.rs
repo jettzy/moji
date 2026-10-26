@@ -88,6 +88,22 @@ pub fn transcript_txt(service: State<'_, Service>, id: String) -> Result<String,
     service.transcript_txt(&id).map_err(text)
 }
 
+/// История вопросов записи.
+#[tauri::command]
+pub fn get_chat(service: State<'_, Service>, id: String) -> Result<Vec<serde_json::Value>, String> {
+    service.chat(&id).map_err(text)
+}
+
+/// Сохраняет историю вопросов записи.
+#[tauri::command]
+pub fn save_chat(
+    service: State<'_, Service>,
+    id: String,
+    messages: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    service.save_chat(&id, messages).map_err(text)
+}
+
 /// Переименовывает запись.
 #[tauri::command]
 pub fn rename_record(service: State<'_, Service>, id: String, name: String) -> Result<Meta, String> {

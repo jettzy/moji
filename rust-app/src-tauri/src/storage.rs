@@ -66,6 +66,7 @@ const RECORDS_DIR: &str = "records";
 const META_FILE: &str = "meta.json";
 const TMP_EXT: &str = "tmp";
 const TRANSCRIPT_FILE: &str = "transcript.json";
+const CHAT_FILE: &str = "chat.json";
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -299,6 +300,33 @@ impl Storage {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// История вопросов и ответов записи. Формат сообщений задаёт интерфейс, здесь это
+    /// просто список JSON-объектов. Нет файла или он повреждён: история пуста.
+    pub fn read_chat(&self, id: &str) -> Result<Vec<serde_json::Value>, StorageError> {
+        match fs::read(self.record_dir(id)?.join(CHAT_FILE)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Атомарная запись истории вопросов. Пустой список удаляет файл.
+    pub fn write_chat(&self, id: &str, messages: &[serde_json::Value]) -> Result<(), StorageError> {
+        let dir = self.record_dir(id)?;
+        let path = dir.join(CHAT_FILE);
+        if messages.is_empty() {
+            return match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.into()),
+            };
+        }
+        let tmp = dir.join(format!("{CHAT_FILE}.{TMP_EXT}"));
+        fs::write(&tmp, serde_json::to_vec_pretty(messages)?)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
     }
 
     /// Атомарная запись расшифровки, как у `meta.json`.
@@ -669,6 +697,24 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.join(META_FILE)).unwrap()).unwrap();
         assert_eq!(raw["schema"], 3);
         assert!(raw["speakers"].is_null());
+    }
+
+    #[test]
+    fn chat_roundtrip_empty_and_corrupt() {
+        let (_d, st) = storage("chat");
+        let meta = st.create("a.mp3", "small", None).unwrap();
+        assert!(st.read_chat(&meta.id).unwrap().is_empty());
+        let msgs = vec![serde_json::json!({"role": "user", "text": "Что решили?"}), serde_json::json!({"role": "bot", "text": "Срок."})];
+        st.write_chat(&meta.id, &msgs).unwrap();
+        assert_eq!(st.read_chat(&meta.id).unwrap(), msgs);
+        let path = st.record_dir(&meta.id).unwrap().join(CHAT_FILE);
+        fs::write(&path, "{ не json").unwrap();
+        assert!(st.read_chat(&meta.id).unwrap().is_empty(), "повреждённый файл не мешает работе");
+        st.write_chat(&meta.id, &msgs).unwrap();
+        st.write_chat(&meta.id, &[]).unwrap();
+        assert!(!path.exists());
+        st.write_chat(&meta.id, &[]).unwrap();
+        assert!(st.read_chat("нет-такой").is_err() || st.read_chat("нет-такой").unwrap().is_empty());
     }
 
     #[test]

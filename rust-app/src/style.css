@@ -340,6 +340,8 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 /* ---------- Вопросы ---------- */
 
 .ask { display: flex; flex-direction: column; gap: var(--ui-space-12); padding: var(--ui-space-16); border-radius: var(--r-card); background: var(--card); height: 100%; min-height: 0; }
+.ask__head { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-8); }
+.ask__head [hidden] { display: none; }
 .ask__log { display: flex; flex-direction: column; gap: var(--ui-space-12); overflow-y: auto; flex: 1; min-height: 0; }
 .ask__empty { color: var(--primary-60); display: flex; flex-direction: column; gap: var(--ui-space-10); }
 .ask__form { display: flex; gap: var(--ui-space-8); }

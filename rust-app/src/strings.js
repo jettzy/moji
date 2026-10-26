@@ -41,10 +41,10 @@ export const T = deep({
     inProgress: "В работе",
     records: "Записи",
     noRecords: "Здесь появятся ваши записи.",
-    searchPlaceholder: "Поиск по записям",
-    searchLabel: "Поиск по названию записи",
+    searchPlaceholder: "Поиск по названиям",
+    searchLabel: "Поиск по названиям записей",
     searchClear: "Очистить поиск",
-    noResults: (query) => `Записей со словом «${query}» нет.`,
+    noResults: (query) => `Среди названий нет «${query}».`,
   },
 
   status: {

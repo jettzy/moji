@@ -3,6 +3,7 @@
 import { h, clear, formatTime, formatDate, formatDuration, speakerColor, speakerName, emptyState } from "../ui.js";
 import { T } from "../strings.js";
 import { menuButton } from "../controls.js";
+import { createTextSearch } from "./textsearch.js";
 import { icon } from "../icons.js";
 import { get, set } from "../state.js";
 import { api, audioUrl } from "../api.js";
@@ -247,12 +248,13 @@ export function mountRecord(root) {
 
   // Показываем целые предложения с диапазоном времени, а не обрывки сегментов whisper.
   const sentences = groupSentences(segments);
-  const rows = sentences.map((seg) =>
+  const textEls = sentences.map((seg) => h("span.seg__text", null, seg.text));
+  const rows = sentences.map((seg, i) =>
     h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => player.playFrom(seg.start_ms) },
       h("span.seg__time.t-subtitle", null, `${formatTime(seg.start_ms)}–${formatTime(seg.end_ms)}`),
       h("span", null,
         seg.speaker != null && label(seg.speaker),
-        h("span.seg__text", null, seg.text),
+        textEls[i],
       ),
     ),
   );
@@ -270,6 +272,19 @@ export function mountRecord(root) {
     },
   });
 
+  const search = createTextSearch({
+    items: sentences.map((seg, i) => ({ el: textEls[i], text: seg.text })),
+    onJump: (mark) => mark.scrollIntoView({ block: "center", behavior: "smooth" }),
+  });
+  // Ctrl+F ищет по тексту записи, а не открывает поиск окна.
+  const onKeydown = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      search.focus();
+    }
+  };
+  document.addEventListener("keydown", onKeydown);
+
   audioUrl(meta.id).then((src) => src && player.setSource(src)).catch((e) => notify(e?.message ?? e));
 
   const extra = speakerIds.length ? [h("span.chip", null, icon("person", 16), T.record.speakersCount(speakerIds.length))] : [];
@@ -280,7 +295,7 @@ export function mountRecord(root) {
       player.el,
       h("div.split", null,
         h("section.panel", null,
-          h("div.section-title", null, h("h2.t-title-20", null, T.record.textTitle)),
+          h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
           speakerIds.length
             ? h("div.speakers", null, speakerIds.map(speakerTag))
             : null,
@@ -291,5 +306,12 @@ export function mountRecord(root) {
     ),
   );
 
-  return { update() {}, destroy: () => player.destroy() };
+  return {
+    update() {},
+    destroy() {
+      document.removeEventListener("keydown", onKeydown);
+      search.destroy();
+      player.destroy();
+    },
+  };
 }

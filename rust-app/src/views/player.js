@@ -4,6 +4,19 @@
 import { h, formatTime } from "../ui.js";
 import { icon } from "../icons.js";
 import { T } from "../strings.js";
+import { dropdown } from "../controls.js";
+
+const RATES = [0.75, 1, 1.25, 1.5, 2];
+const RATE_KEY = "playbackRate";
+
+function savedRate() {
+  try {
+    const rate = Number(localStorage.getItem(RATE_KEY));
+    return RATES.includes(rate) ? rate : 1;
+  } catch {
+    return 1;
+  }
+}
 
 export function createPlayer({ durationMs, onTime }) {
   let audio = null;
@@ -11,6 +24,7 @@ export function createPlayer({ durationMs, onTime }) {
   let position = 0;
   let last = 0;
   let raf = 0;
+  let rate = savedRate();
 
   const fill = h("div.range__fill");
   const thumb = h("div.range__thumb");
@@ -23,7 +37,14 @@ export function createPlayer({ durationMs, onTime }) {
     if (e.key === "ArrowLeft") seek(position - 5000);
     if (e.key === "ArrowRight") seek(position + 5000);
   });
-  const el = h("div.player", null, button, current, range, total);
+  const speed = dropdown({
+    className: "dropdown--sm player__speed",
+    label: T.record.speed,
+    options: RATES.map((r) => [String(r), T.record.speedOption(r)]),
+    value: String(rate),
+    onChange: (value) => setRate(Number(value)),
+  });
+  const el = h("div.player", null, button, current, range, total, speed);
   setIcon();
 
   function setIcon() {
@@ -44,7 +65,7 @@ export function createPlayer({ durationMs, onTime }) {
     if (!playing) return;
     if (audio) position = audio.currentTime * 1000;
     else {
-      position += now - last;
+      position += (now - last) * rate;
       last = now;
     }
     if (position >= durationMs) {
@@ -69,6 +90,16 @@ export function createPlayer({ durationMs, onTime }) {
     audio?.pause();
     cancelAnimationFrame(raf);
     setIcon();
+  }
+
+  function setRate(next) {
+    rate = next;
+    if (audio) audio.playbackRate = rate;
+    try {
+      localStorage.setItem(RATE_KEY, String(rate));
+    } catch {
+      // Хранилище недоступно: скорость действует до закрытия окна.
+    }
   }
 
   function toggle() {
@@ -104,6 +135,7 @@ export function createPlayer({ durationMs, onTime }) {
       const was = playing;
       pause();
       audio = new Audio(src);
+      audio.playbackRate = rate;
       audio.addEventListener("error", () => {
         audio = null;
       });

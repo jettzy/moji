@@ -5,6 +5,7 @@ import bin from "./lucide/trash-2.svg?raw";
 import check from "./lucide/check.svg?raw";
 import checkCircle from "./lucide/circle-check.svg?raw";
 import chevronDown from "./lucide/chevron-down.svg?raw";
+import chevronUp from "./lucide/chevron-up.svg?raw";
 import chevronLeft from "./lucide/chevron-left.svg?raw";
 import chatBubbles from "./lucide/messages-square.svg?raw";
 import cloudUp from "./lucide/cloud-upload.svg?raw";
@@ -32,6 +33,7 @@ const ICONS = {
   check,
   "check-circle": checkCircle,
   "chevron-down": chevronDown,
+  "chevron-up": chevronUp,
   "chevron-left": chevronLeft,
   "chat-bubbles": chatBubbles,
   "cloud-up": cloudUp,

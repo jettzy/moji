@@ -119,6 +119,16 @@ h1, h2, h3, p { margin: 0; }
 
 .section-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--ui-space-12); }
 .section-title--flat { margin: 0; }
+.section-title--search { align-items: center; gap: var(--ui-space-12); flex-wrap: wrap; }
+.tsearch { position: relative; display: flex; align-items: center; gap: var(--ui-space-6); margin-left: auto; }
+.tsearch .tsearch__input { width: 220px; height: var(--h-md); padding-left: calc(var(--ui-space-32) + var(--ui-space-4)); }
+.tsearch .tsearch__input::-webkit-search-cancel-button { display: none; }
+.tsearch__icon { position: absolute; left: var(--ui-space-10); top: 9px; display: grid; color: var(--primary-50); pointer-events: none; }
+.tsearch__count { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.tsearch__nav { display: inline-flex; }
+.tsearch__nav[hidden] { display: none; }
+.seg mark { padding: 0 2px; border-radius: 4px; background: var(--accent-yellow-background); color: inherit; box-shadow: 0 0 0 1px var(--accent-yellow); }
+.seg mark.mark--current { background: var(--accent-yellow); color: var(--black); box-shadow: none; }
 
 /* ---------- Кнопки ---------- */
 
@@ -284,6 +294,7 @@ h1, h2, h3, p { margin: 0; }
 .player__play { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent-fill); color: var(--on-accent); transition: transform .1s; }
 .player__play svg { fill: currentColor; }
 .player__play:active { transform: scale(.94); }
+.player__speed { min-width: 0; width: 88px; height: var(--h-md); padding: 0 var(--ui-space-8) 0 var(--ui-space-12); flex: none; }
 .player__time { font-variant-numeric: tabular-nums; color: var(--primary-60); min-width: 40px; }
 
 /* Страница записи занимает всю высоту окна: шапка и плеер сверху, ниже две колонки,

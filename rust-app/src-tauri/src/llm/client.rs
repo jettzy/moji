@@ -12,6 +12,12 @@ use serde_json::{Value, json};
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 /// Сколько раз повторять после первой неудачи.
 pub const DEFAULT_RETRIES: u32 = 2;
+/// Тайм-аут запроса, в котором модель читает часть записи целиком (до 14 тыс. токенов).
+/// Замер 2026-10-27 (Gemma 4 12B, RTX 5060 Ti 8 ГБ, часть видеопамяти занята другими программами):
+/// 14 тыс. токенов разбираются 170 с, на процессоре минуты: обычных 180 с не хватает.
+pub const READING_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// Повторов для чтения части: каждый повтор может стоить минут, поэтому не больше одного.
+pub const READING_RETRIES: u32 = 1;
 const DEFAULT_BACKOFF: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -71,6 +77,7 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
+#[derive(Clone)]
 pub struct ChatClient {
     base_url: String,
     http: reqwest::blocking::Client,
@@ -108,6 +115,36 @@ impl ChatClient {
                     thread::sleep(self.backoff * attempt);
                 }
                 Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Как `complete`, но ждёт ответ, проверяя `cancelled` каждые 200 мс. При остановке возвращает
+    /// `Cancelled` сразу; запрос в фоновом потоке доработает сам (или оборвётся, если сервер
+    /// остановят). Нужно для долгих запросов: чтение часа записи занимает минуты.
+    pub fn complete_cancellable(
+        &self,
+        messages: &[Message],
+        max_tokens: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String, ClientError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let me = self.clone();
+        let messages = messages.to_vec();
+        thread::spawn(move || {
+            let _ = tx.send(me.complete(&messages, max_tokens));
+        });
+        loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if cancelled() {
+                        return Err(ClientError::Cancelled);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ClientError::Network("поток запроса завершился".into()));
+                }
             }
         }
     }
@@ -185,6 +222,14 @@ pub(crate) mod testserver {
     /// Запускает сервер; последний ответ повторяется, если запросов больше, чем ответов.
     /// Возвращает адрес и счётчик принятых запросов.
     pub fn serve(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>) {
+        let (url, count, _) = serve_sized(replies);
+        (url, count)
+    }
+
+    /// То же, но ещё запоминает размер каждого запроса в байтах (по порядку приёма).
+    pub fn serve_sized(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<usize>>>) {
+        let sizes: Arc<std::sync::Mutex<Vec<usize>>> = Arc::default();
+        let sizes_out = Arc::clone(&sizes);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let count = Arc::new(AtomicUsize::new(0));
@@ -194,12 +239,20 @@ pub(crate) mod testserver {
                 let Ok(mut s) = stream else { continue };
                 let n = c.fetch_add(1, Ordering::SeqCst);
                 let reply = replies[n.min(replies.len() - 1)].clone();
+                let sizes = Arc::clone(&sizes);
                 thread::spawn(move || {
                     // Читаем запрос целиком (большие запросы приходят частями), иначе клиент
                     // получит сброс соединения до ответа.
                     let mut buf = [0u8; 8192];
                     let _ = s.set_read_timeout(Some(Duration::from_millis(150)));
-                    while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+                    let mut total = 0;
+                    while let Ok(n) = s.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        total += n;
+                    }
+                    sizes.lock().unwrap().push(total);
                     thread::sleep(reply.delay);
                     let _ = write!(
                         s,
@@ -211,7 +264,7 @@ pub(crate) mod testserver {
                 });
             }
         });
-        (url, count)
+        (url, count, sizes_out)
     }
 }
 

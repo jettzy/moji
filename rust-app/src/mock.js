@@ -202,9 +202,13 @@ const handlers = {
     const general = /о чём|о чем|кратко|итог|решени|перескаж/i.test(question);
     const stages = general ? ["starting_model", "reading"] : ["searching", "starting_model", "answering"];
     for (const stage of stages) {
-      emit("ask_stage", { id, stage });
-      await wait(900);
-      if (askCancelled.has(id)) throw new Error("Ответ остановлен.");
+      // Длинную запись «читают» по частям: три части с паузой, чтобы был виден ход и оценка времени.
+      const parts = stage === "reading" ? [[1, 3], [2, 3], [3, 3]] : [null];
+      for (const part of parts) {
+        emit("ask_stage", { id, stage, part });
+        await wait(part ? 1500 : 900);
+        if (askCancelled.has(id)) throw new Error("Ответ остановлен.");
+      }
     }
     if (/деньг|бюджет|стоим|сумм|трист/i.test(question)) {
       return {

@@ -9,13 +9,17 @@ use super::client::{ChatClient, ClientError, Message};
 use crate::search::index::Hit;
 use crate::transcribe::whisper::Segment;
 
-/// Сколько знаков расшифровки отправлять модели за один запрос. Контекст сервера 16 384 токена;
-/// живая русская речь даёт около 3 знаков на токен, около 2000 токенов уходит на инструкцию и
-/// ответ. 40 тыс. знаков (≈ 13 тыс. токенов) — это час речи; запись длиннее читается по частям.
-pub const CHUNK_CHARS: usize = 40_000;
+/// Сколько знаков расшифровки отправлять модели за один запрос. Контекст сервера 16 384 токена.
+/// Замер 2026-10-27 (Gemma 4, расшифровка вида «[м:сс] Говорящий N: текст»): 2,84 знака на токен,
+/// то есть 40 тыс. знаков = 14,1 тыс. токенов, и с инструкцией и ответом запас всего около
+/// тысячи токенов. 34 тыс. знаков (≈ 12 тыс. токенов) оставляют запас на худший случай
+/// (2,5 знака на токен); если часть всё же не поместилась, она делится пополам (`read_part`).
+/// Час речи — это 55–60 тыс. знаков, то есть две части; запись длиннее читается по частям.
+pub const CHUNK_CHARS: usize = 34_000;
 
 /// Токенов на итоговый ответ: пересказ длиннее, чем ответ на частный вопрос.
-const ANSWER_TOKENS: u32 = 600;
+/// Замер на живой записи (PLAN L10): при 600 токенах длинный ответ обрывался на середине списка моментов.
+const ANSWER_TOKENS: u32 = 900;
 /// Токенов на выписку из одной части.
 const NOTES_TOKENS: u32 = 450;
 /// Сколько раз выписку можно сжимать, прежде чем отвечать по тому, что есть.
@@ -76,10 +80,11 @@ const SYSTEM: &str = "Ты помощник, который отвечает н�
     Пиши «решили» или «договорились» только там, где участники прямо согласились или \
     подвели итог. Если вариант только обсуждали, предлагали или сомневались, пиши \
     «обсуждали», «предложили», «пока не решено». Если неясно, напиши «из записи не ясно». \
-    Решения выноси в отдельный список «Решили:»; если прямых решений нет, этот список не пиши. \
+    Решения выноси в отдельный список «Решили:», не больше 8 пунктов; если прямых решений нет, \
+    этот список не пиши. В списке «в записи обсуждалось» не больше 6 пунктов. \
     Время в этом тексте не указывай. \
-    Потом с новой строки напиши «Основные моменты:» и 3–6 строк вида «[м:сс] коротко, что \
-    происходит», время бери из текста. \
+    Потом с новой строки напиши «Основные моменты:» и не больше 6 строк вида «[м:сс] коротко, \
+    что происходит», время бери из текста. \
     Если ответа в тексте нет, так и скажи и блок моментов не пиши.";
 
 fn final_messages(question: &str, text: &str, is_notes: bool) -> Vec<Message> {
@@ -101,12 +106,87 @@ fn notes_messages(question: &str, part: usize, parts: usize, text: &str) -> Vec<
     ]
 }
 
-/// Отвечает на общий вопрос по всей расшифровке. Длинную запись читает по частям.
+/// Сервер отказал из-за того, что запрос не помещается в контекст модели.
+fn is_context_overflow(e: &ClientError) -> bool {
+    match e {
+        ClientError::Http { status, body } if matches!(*status, 400 | 413 | 500) => {
+            let b = body.to_lowercase();
+            ["context", "exceed", "too large", "too long", "n_ctx", "n_keep"].iter().any(|m| b.contains(m))
+        }
+        _ => false,
+    }
+}
+
+/// Сколько раз часть можно делить пополам, если она не помещается в контекст.
+const MAX_SPLITS: usize = 3;
+
+/// Читает одну часть записи и возвращает выписки из неё. Если сервер говорит, что часть
+/// не помещается в контекст (токенов на знак вышло больше, чем рассчитано), делит её пополам.
+fn read_part(
+    client: &ChatClient,
+    question: &str,
+    part: usize,
+    parts: usize,
+    chunk: &str,
+    cancelled: &dyn Fn() -> bool,
+    splits: usize,
+) -> Result<Vec<String>, ClientError> {
+    match client.complete_cancellable(&notes_messages(question, part, parts, chunk), NOTES_TOKENS, cancelled) {
+        Ok(note) => {
+            let note = note.trim();
+            if note.is_empty() || note.to_lowercase().trim_end_matches('.') == "нет" {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![note.to_string()])
+            }
+        }
+        Err(e) if is_context_overflow(&e) && splits < MAX_SPLITS => {
+            let lines: Vec<&str> = chunk.lines().collect();
+            if lines.len() < 2 {
+                return Err(e);
+            }
+            let (left, right) = lines.split_at(lines.len() / 2);
+            let mut out = read_part(client, question, part, parts, &left.join("\n"), cancelled, splits + 1)?;
+            out.extend(read_part(client, question, part, parts, &right.join("\n"), cancelled, splits + 1)?);
+            Ok(out)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Итоговый запрос. Если выписка не помещается в контекст, берётся её первая половина.
+fn final_answer(
+    client: &ChatClient,
+    question: &str,
+    text: &str,
+    is_notes: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, ClientError> {
+    let mut text = text.to_string();
+    for _ in 0..=MAX_SPLITS {
+        match client.complete_cancellable(&final_messages(question, &text, is_notes), ANSWER_TOKENS, cancelled) {
+            Err(e) if is_context_overflow(&e) => {
+                let keep = text.chars().count() / 2;
+                if keep == 0 {
+                    return Err(e);
+                }
+                text = text.chars().take(keep).collect();
+            }
+            other => return other,
+        }
+    }
+    Err(ClientError::BadResponse("запись не помещается в контекст модели".into()))
+}
+
+/// Отвечает на общий вопрос по всей расшифровке. Длинную запись читает по частям;
+/// `on_part(номер, всего)` сообщает, какую часть читают сейчас. Остановка (`cancelled`)
+/// прерывает и ожидание ответа модели, а не только переход к следующей части.
 pub fn answer_general(
     question: &str,
     segments: &[Segment],
     client: &ChatClient,
     cancelled: &dyn Fn() -> bool,
+    on_part: &dyn Fn(usize, usize),
 ) -> Result<String, ClientError> {
     let mut lines = transcript_lines(segments);
     let mut is_notes = false;
@@ -114,7 +194,7 @@ pub fn answer_general(
         let chunks = chunk_lines(&lines, CHUNK_CHARS);
         if chunks.len() <= 1 {
             let text = chunks.into_iter().next().unwrap_or_default();
-            return client.complete(&final_messages(question, &text, is_notes), ANSWER_TOKENS);
+            return final_answer(client, question, &text, is_notes, cancelled);
         }
         let parts = chunks.len();
         let mut notes = Vec::new();
@@ -122,11 +202,8 @@ pub fn answer_general(
             if cancelled() {
                 return Err(ClientError::Cancelled);
             }
-            let note = client.complete(&notes_messages(question, i + 1, parts, chunk), NOTES_TOKENS)?;
-            let note = note.trim();
-            if !note.is_empty() && note.to_lowercase().trim_end_matches('.') != "нет" {
-                notes.push(note.to_string());
-            }
+            on_part(i + 1, parts);
+            notes.extend(read_part(client, question, i + 1, parts, chunk, cancelled, 0)?);
         }
         if notes.is_empty() {
             return Ok(super::answer::NOT_FOUND.to_string());
@@ -136,7 +213,7 @@ pub fn answer_general(
     }
     // Выписка всё ещё длинная: отвечаем по её началу.
     let text: String = lines.join("\n").chars().take(CHUNK_CHARS).collect();
-    client.complete(&final_messages(question, &text, true), ANSWER_TOKENS)
+    final_answer(client, question, &text, true, cancelled)
 }
 
 /// Моменты времени «м:сс» или «ч:мм:сс» из текста ответа, в миллисекундах.
@@ -408,7 +485,7 @@ mod tests {
     fn short_transcript_goes_to_the_model_in_one_request() {
         let (url, count) = serve(vec![Reply::ok_chat("Говорят о погоде [0:00].")]);
         let segs = [seg(0, 5000, "Сегодня тепло.", None)];
-        let a = answer_general("О чём запись?", &segs, &client(&url), &|| false).unwrap();
+        let a = answer_general("О чём запись?", &segs, &client(&url), &|| false, &|_, _| {}).unwrap();
         assert_eq!(a, "Говорят о погоде [0:00].");
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
@@ -420,7 +497,7 @@ mod tests {
         let parts = chunk_lines(&transcript_lines(&segs), CHUNK_CHARS).len();
         assert!(parts > 1);
         let (url, count) = serve(vec![Reply::ok_chat("[0:00] выписка"), Reply::ok_chat("[0:00] выписка")]);
-        let a = answer_general("О чём запись?", &segs, &client(&url), &|| false).unwrap();
+        let a = answer_general("О чём запись?", &segs, &client(&url), &|| false, &|_, _| {}).unwrap();
         assert!(a.contains("выписка"));
         // Каждая часть и один итоговый запрос.
         assert_eq!(count.load(Ordering::SeqCst), parts + 1);
@@ -434,9 +511,111 @@ mod tests {
         // Первая часть читается, перед второй пользователь нажимает «Остановить».
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let cancelled = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
-        let r = answer_general("О чём запись?", &segs, &client(&url), &cancelled);
+        let r = answer_general("О чём запись?", &segs, &client(&url), &cancelled, &|_, _| {});
         assert!(matches!(r, Err(ClientError::Cancelled)));
         assert_eq!(count.load(Ordering::SeqCst), 1, "после остановки новых запросов нет");
+    }
+
+    /// Запись заданной длины: реплики по 8-9 с, около 120 знаков вместе с временем и говорящим
+    /// (как в расшифровках whisper), примерно 55-60 тыс. знаков на час.
+    fn meeting(hours: f64) -> Vec<Segment> {
+        let total_ms = (hours * 3_600_000.0) as u64;
+        let phrases = [
+            "Давайте посмотрим, что у нас по срокам и кто за что отвечает на этой неделе.",
+            "Тестировщикам нужно больше времени, поэтому релиз веб-версии лучше не торопить.",
+            "По бюджету вопросов нет, закупку устройств для лаборатории согласуем отдельно.",
+            "Мобильное приложение пока думаем, возможно выпустим позже, если исправим ошибки.",
+        ];
+        let mut out = Vec::new();
+        let mut t = 0;
+        let mut i = 0;
+        while t < total_ms {
+            let text = format!("{} Пункт {}.", phrases[i % phrases.len()], i % 97);
+            out.push(seg(t, t + 8_000, &text, Some((i % 4) as u32)));
+            t += 8_500;
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn long_recordings_are_read_in_parts_that_fit_the_budget() {
+        for hours in [1.0, 2.0, 3.0] {
+            let segs = meeting(hours);
+            let parts = chunk_lines(&transcript_lines(&segs), CHUNK_CHARS).len();
+            let (url, count, sizes) = crate::llm::client::testserver::serve_sized(vec![Reply::ok_chat("[0:05] выписка")]);
+            let seen = std::sync::Mutex::new(Vec::new());
+            let on_part = |i: usize, n: usize| seen.lock().unwrap().push((i, n));
+            let a = answer_general("О чём запись?", &segs, &client(&url), &|| false, &on_part).unwrap();
+            assert!(a.contains("выписка"), "{hours} ч");
+            assert!(parts >= (hours * 1.4) as usize, "{hours} ч: частей {parts}");
+            // Каждая часть и один итоговый запрос; выписки короткие, второго круга нет.
+            assert_eq!(count.load(Ordering::SeqCst), parts + 1, "{hours} ч");
+            assert_eq!(*seen.lock().unwrap(), (1..=parts).map(|i| (i, parts)).collect::<Vec<_>>(), "{hours} ч: ход чтения");
+            // Запрос не больше части плюс инструкция: Cyrillic в JSON занимает по 2 байта на знак.
+            let biggest = *sizes.lock().unwrap().iter().max().unwrap();
+            assert!(biggest <= CHUNK_CHARS * 2 + 4_000, "{hours} ч: запрос {biggest} байт");
+        }
+    }
+
+    #[test]
+    fn part_that_overflows_the_context_is_split_in_two() {
+        let segs = meeting(2.0);
+        let parts = chunk_lines(&transcript_lines(&segs), CHUNK_CHARS).len();
+        let overflow = Reply::status("400 Bad Request", r#"{"error":{"message":"the request exceeds the available context size"}}"#);
+        // Первая часть не помещается, остальные запросы проходят.
+        let (url, count) = serve(vec![overflow, Reply::ok_chat("[0:05] выписка")]);
+        let a = answer_general("О чём запись?", &segs, &client(&url), &|| false, &|_, _| {}).unwrap();
+        assert!(a.contains("выписка"));
+        // Отказ, две половины первой части, остальные части и итог.
+        assert_eq!(count.load(Ordering::SeqCst), 1 + 2 + (parts - 1) + 1);
+    }
+
+    #[test]
+    fn stopping_interrupts_a_long_request_without_waiting_for_the_model() {
+        let segs = [seg(0, 5000, "Сегодня тепло.", None)];
+        let (url, _) = serve(vec![Reply::ok_chat("поздний ответ").slow(Duration::from_secs(5))]);
+        let started = std::time::Instant::now();
+        let cancelled = || started.elapsed() > Duration::from_millis(300);
+        let r = answer_general("О чём запись?", &segs, &client(&url), &cancelled, &|_, _| {});
+        assert!(matches!(r, Err(ClientError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(2), "остановка заняла {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn context_overflow_is_recognised_only_for_the_right_errors() {
+        let e = |status, body: &str| ClientError::Http { status, body: body.into() };
+        assert!(is_context_overflow(&e(400, "the request exceeds the available context size")));
+        assert!(is_context_overflow(&e(500, "Prompt is too long for n_ctx")));
+        assert!(!is_context_overflow(&e(503, "loading model")));
+        assert!(!is_context_overflow(&e(400, "bad json")));
+        assert!(!is_context_overflow(&ClientError::Network("x".into())));
+    }
+
+    /// Проверка на живой модели (PLAN L10): длинная расшифровка из `LLM_TEST_TRANSCRIPT` (JSON с
+    /// сегментами) читается по частям через сервер из `LLM_TEST_URL`. Печатает ход, время и ответ.
+    /// Запуск: `cargo test --lib real_long_recording -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_long_recording() {
+        let url = std::env::var("LLM_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:8099".into());
+        let path = std::env::var("LLM_TEST_TRANSCRIPT").expect("LLM_TEST_TRANSCRIPT");
+        let transcript: crate::transcribe::whisper::Transcript = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let question = std::env::var("LLM_TEST_QUESTION").unwrap_or_else(|_| "Какие решения приняли на встрече?".into());
+        let chars: usize = transcript_lines(&transcript.segments).iter().map(|l| l.chars().count() + 1).sum();
+        let client = ChatClient::new(&url, crate::llm::client::READING_TIMEOUT, crate::llm::client::READING_RETRIES);
+        let started = std::time::Instant::now();
+        let on_part = |i: usize, n: usize| println!("[{:>5.0} с] часть {i} из {n}", started.elapsed().as_secs_f64());
+        let answer = answer_general(&question, &transcript.segments, &client, &|| false, &on_part).expect("ответ модели");
+        println!("всего {chars} знаков, {:.0} с", started.elapsed().as_secs_f64());
+        println!("--- ответ модели ---
+{answer}");
+        let (text, hits) = parse_answer(&answer, &transcript.segments);
+        println!("--- после проверки решений ---
+{text}");
+        for h in &hits {
+            println!("  [{}] {}", crate::llm::answer::format_time(h.start_ms), h.text);
+        }
     }
 
     #[test]
@@ -444,7 +623,7 @@ mod tests {
         let text = "слово ".repeat(400);
         let segs: Vec<Segment> = (0..30).map(|i| seg(i * 10_000, i * 10_000 + 9000, &text, None)).collect();
         let (url, count) = serve(vec![Reply::ok_chat("нет")]);
-        let a = answer_general("Кто купил машину?", &segs, &client(&url), &|| false).unwrap();
+        let a = answer_general("Кто купил машину?", &segs, &client(&url), &|| false, &|_, _| {}).unwrap();
         assert_eq!(a, crate::llm::answer::NOT_FOUND);
         let parts = chunk_lines(&transcript_lines(&segs), CHUNK_CHARS).len();
         assert_eq!(count.load(Ordering::SeqCst), parts);
@@ -453,7 +632,7 @@ mod tests {
     #[test]
     fn model_failure_is_an_error() {
         let (url, _) = serve(vec![Reply::status("500 Internal Server Error", "сбой")]);
-        let r = answer_general("О чём?", &[seg(0, 1000, "Привет.", None)], &client(&url), &|| false);
+        let r = answer_general("О чём?", &[seg(0, 1000, "Привет.", None)], &client(&url), &|| false, &|_, _| {});
         assert!(r.is_err());
     }
 

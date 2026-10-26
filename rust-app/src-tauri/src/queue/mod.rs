@@ -68,7 +68,8 @@ pub enum Event {
     State { id: String, status: Status, error: Option<String> },
     Progress { id: String, progress: Progress },
     /// Этап ответа на вопрос по записи («Запускаю модель», «Читаю запись»).
-    Ask { id: String, stage: AskStage },
+    /// `part`: номер читаемой части и сколько их всего (длинная запись читается по частям).
+    Ask { id: String, stage: AskStage, part: Option<(usize, usize)> },
 }
 
 /// Этапы ответа на вопрос, которые видит пользователь.

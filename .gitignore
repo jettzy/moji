@@ -13,3 +13,9 @@ rust-app/src-tauri/tauri.sign.conf.json
 
 # Снимки экранов (npm run snapshots)
 rust-app/snapshots/
+
+# Длинные записи для проверки L10
+scripts/long-recording/t*.txt
+scripts/long-recording/t*.json
+scripts/long-recording/proxy.log
+scripts/long-recording/proxy.out

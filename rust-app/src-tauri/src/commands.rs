@@ -204,7 +204,9 @@ pub fn emit_event(app: &tauri::AppHandle, event: crate::queue::Event) {
         Event::State { id, status, error } => {
             app.emit("state", serde_json::json!({ "id": id, "status": status, "error": error }))
         }
-        Event::Ask { id, stage } => app.emit("ask_stage", serde_json::json!({ "id": id, "stage": stage })),
+        Event::Ask { id, stage, part } => {
+            app.emit("ask_stage", serde_json::json!({ "id": id, "stage": stage, "part": part }))
+        }
         Event::Progress { id, progress } => app.emit(
             "progress",
             serde_json::json!({

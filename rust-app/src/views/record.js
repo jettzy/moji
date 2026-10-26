@@ -137,12 +137,15 @@ function askPanel(meta, player) {
 
   /** Пузырь ожидания: бегущие точки, этап («Запускаю модель») и кнопка «Остановить». */
   let stageEl = null;
+  let hintEl = null;
   const statusBubble = () => {
     stageEl = h("span.t-subtitle.muted", null, T.ask.searching);
+    hintEl = h("div.bubble__note.t-subtitle.bubble__hint", { hidden: true }, T.ask.longHint);
     return h("div.bubble.bubble--bot.bubble--status", { role: "status", "aria-live": "polite" },
       h("span.bubble--typing", null, h("i"), h("i"), h("i")),
       stageEl,
       h("button.btn.btn--small", { type: "button", onclick: stop }, icon("x", 16), T.ask.stop),
+      hintEl,
     );
   };
 
@@ -166,8 +169,24 @@ function askPanel(meta, player) {
   /** Номер текущего вопроса: ответ на остановленный вопрос отбрасывается. */
   let turn = 0;
   let pending = "";
+  /** Когда началась первая часть длинной записи: по ней оценивается, сколько осталось. */
+  let firstPartAt = 0;
   const onStage = (e) => {
-    if (e.detail.id === meta.id && stageEl) stageEl.textContent = T.ask.stage[e.detail.stage] ?? T.ask.searching;
+    if (e.detail.id !== meta.id || !stageEl) return;
+    const { stage, part } = e.detail;
+    let text = T.ask.stage[stage] ?? T.ask.searching;
+    if (part) {
+      const [i, n] = part;
+      const now = Date.now();
+      if (i === 1) firstPartAt = now;
+      text = T.ask.readingPart(i, n);
+      if (i >= 2 && firstPartAt) {
+        const left = Math.round(((now - firstPartAt) / (i - 1)) * (n - i + 1) / 60000);
+        if (left >= 1) text += ` · ${T.ask.remaining(left)}`;
+      }
+      if (hintEl) hintEl.hidden = false;
+    }
+    stageEl.textContent = text;
   };
 
   /** Останавливает ответ: вопрос убирается из истории и возвращается в поле ввода. */
@@ -191,6 +210,7 @@ function askPanel(meta, player) {
     if (!question || busy) return;
     input.value = "";
     pending = question;
+    firstPartAt = 0;
     const mine = ++turn;
     document.addEventListener("ask-stage", onStage);
     busy = true;

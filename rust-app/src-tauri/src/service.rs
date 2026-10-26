@@ -16,7 +16,7 @@ use crate::llm::answer::{self, Answer};
 use crate::export;
 use crate::provision;
 use crate::llm::general;
-use crate::llm::client::{ChatClient, DEFAULT_RETRIES, REQUEST_TIMEOUT};
+use crate::llm::client::{ChatClient, DEFAULT_RETRIES, READING_RETRIES, READING_TIMEOUT, REQUEST_TIMEOUT};
 use crate::llm::models::resolve;
 use crate::llm::server::{LlamaServer, READY_TIMEOUT, ServerConfig};
 use crate::queue::pipeline::Pipeline;
@@ -30,8 +30,8 @@ use crate::transcribe::whisper::{Device, DeviceMode, Segment, Transcript};
 /// Сколько найденных отрезков передаётся в ответ.
 const ASK_HITS: usize = 5;
 /// Контекст модели: хватает на несколько отрезков и вопрос.
-/// Контекст сервера. 16 тыс. токенов вмещают расшифровку примерно на час речи целиком
-/// (`llm::general::CHUNK_CHARS`); с одним слотом это не замедляет работу.
+/// Контекст сервера. 16 тыс. токенов вмещают часть расшифровки в 34 тыс. знаков
+/// (`llm::general::CHUNK_CHARS`, около получаса речи); с одним слотом это не замедляет работу.
 const LLM_CTX: u32 = 16_384;
 const CLIP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Сколько ждать остановки воркера при закрытии окна.
@@ -579,7 +579,7 @@ impl Service {
     }
 
     fn stage(&self, id: &str, stage: AskStage) {
-        (self.0.sink)(Event::Ask { id: id.to_string(), stage });
+        (self.0.sink)(Event::Ask { id: id.to_string(), stage, part: None });
     }
 
     fn ask_inner(&self, id: &str, question: &str, cancel: &AtomicBool) -> Result<AskResult, ServiceError> {
@@ -611,7 +611,14 @@ impl Service {
 
         let (client, llm_device, llm_error) = match self.ensure_llm(&|| self.stage(id, AskStage::StartingModel)) {
             Ok((url, device)) => {
-                (Some(ChatClient::new(&url, REQUEST_TIMEOUT, DEFAULT_RETRIES)), Some(device), None)
+                // Чтение записи целиком занимает минуты: для него отдельный, длинный тайм-аут.
+                let reading = general || hits.is_empty();
+                let client = if reading {
+                    ChatClient::new(&url, READING_TIMEOUT, READING_RETRIES)
+                } else {
+                    ChatClient::new(&url, REQUEST_TIMEOUT, DEFAULT_RETRIES)
+                };
+                (Some(client), Some(device), None)
             }
             Err(e) => (None, None, Some(e)),
         };
@@ -622,7 +629,10 @@ impl Service {
         if hits.is_empty() {
             // Ничего не нашли по словам или вопрос общий: читаем запись целиком.
             self.stage(id, AskStage::Reading);
-            return self.ask_whole(question, &segments, client.as_ref(), llm_device, llm_error, &stopped);
+            let on_part = |i: usize, n: usize| {
+                (self.0.sink)(Event::Ask { id: id.to_string(), stage: AskStage::Reading, part: Some((i, n)) });
+            };
+            return self.ask_whole(question, &segments, client.as_ref(), llm_device, llm_error, &stopped, &on_part);
         }
         self.stage(id, AskStage::Answering);
         let mut answer = answer::answer(question, &hits, client.as_ref());
@@ -668,17 +678,22 @@ impl Service {
         llm_device: Option<Device>,
         llm_error: Option<String>,
         stopped: &dyn Fn() -> bool,
+        on_part: &dyn Fn(usize, usize),
     ) -> Result<AskResult, ServiceError> {
         let mut error = llm_error;
         if let Some(client) = client {
-            match general::answer_general(question, segments, client, stopped) {
+            match general::answer_general(question, segments, client, stopped, on_part) {
                 Ok(text) if !text.trim().is_empty() => {
                     let (text, hits) = general::parse_answer(&text, segments);
                     let answer = Answer { text, source: answer::Source::Llm, llm_error: None };
                     return Ok(AskResult { answer, hits, llm_device, general: true });
                 }
                 Ok(_) => error = Some("языковая модель вернула пустой ответ".to_string()),
-                Err(crate::llm::client::ClientError::Cancelled) => return Err(msg("Ответ остановлен.")),
+                Err(crate::llm::client::ClientError::Cancelled) => {
+                    // Модель ещё читает запись: останавливаем её, чтобы освободить видеокарту.
+                    self.stop_llm();
+                    return Err(msg("Ответ остановлен."));
+                }
                 Err(e) => error = Some(e.to_string()),
             }
         }
@@ -1051,7 +1066,7 @@ mod tests {
         let events: Arc<Mutex<Vec<(String, AskStage)>>> = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
         let sink: Sink = Arc::new(move |e| {
-            if let Event::Ask { id, stage } = e {
+            if let Event::Ask { id, stage, .. } = e {
                 seen.lock().unwrap().push((id, stage));
             }
         });

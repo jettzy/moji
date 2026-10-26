@@ -30,7 +30,8 @@ const HEDGES: &[&str] = &[
 ];
 
 /// Слова согласия и итога: с ними сомнение рядом не мешает.
-const AGREEMENT: &[&str] = &["реши", "договор", "согласн", "согласил", "утверд", "принято", "делаем", "итак", "окончательно", "постанов"];
+const AGREEMENT: &[&str] =
+    &["реши", "решен", "договор", "согласн", "согласил", "утверд", "принято", "делаем", "итак", "окончательно", "постанов"];
 
 /// Слова, которые ничего не говорят о содержании пункта.
 const STOP: &[&str] = &[
@@ -119,7 +120,14 @@ fn plain(line: &str) -> String {
         }
     }
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    out.trim().trim_start_matches(['-', '*', '•', '–', '—', ' ']).trim().trim_end_matches(['*', ' ']).to_string()
+    let out = out.trim().trim_start_matches(['-', '*', '•', '–', '—', ' ']).trim();
+    // Номер пункта нумерованного списка («7. », «3) ») не часть смысла: иначе он считался бы названным числом.
+    let digits = out.chars().take_while(char::is_ascii_digit).count();
+    let out = match out[digits..].chars().next() {
+        Some('.' | ')') if digits > 0 && digits <= 2 => out[digits + 1..].trim_start(),
+        _ => out,
+    };
+    out.trim_end_matches(['*', ' ']).to_string()
 }
 
 /// Лучшее место записи для пункта: (индекс первой фразы окна, доля найденных слов, найдено слов).
@@ -170,10 +178,12 @@ fn support(line: &str, segments: &[Segment], windows: &[(usize, HashSet<String>)
     if !present.is_empty() && !claimed.is_empty() && !claimed.iter().all(|n| present.contains(n)) {
         return None;
     }
-    // Обсуждение не решение: в самой фразе и следующей за ней есть сомнение и нет ни согласия, ни итога.
+    // Обсуждение не решение: в самой фразе есть сомнение, а в ней и следующей нет ни согласия, ни итога.
+    // Сомнение ищется только в самой фразе: в соседней оно чаще относится к другому.
+    let own = normalize(&segments[index].text);
     let near_text = segments[index..(index + 2).min(segments.len())].iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
-    let lower = normalize(&near_text);
-    if HEDGES.iter().any(|h| lower.contains(h)) && !AGREEMENT.iter().any(|a| lower.contains(a)) {
+    let near = normalize(&near_text);
+    if HEDGES.iter().any(|h| own.contains(h)) && !AGREEMENT.iter().any(|a| near.contains(a)) {
         return None;
     }
     // Имена не выдумываются: каждое названное имя должно быть в этом месте записи.
@@ -311,6 +321,18 @@ mod tests {
     }
 
     #[test]
+    fn doubt_in_a_neighbouring_phrase_does_not_drop_a_real_decision() {
+        // Найдено на живой записи (PLAN L10): в соседней реплике было «пока не», решение отбрасывалось.
+        let segs = vec![
+            seg(0, "Ещё одно решение: поддержку первой линии передаём подрядчику с первого числа."),
+            seg(10_000, "Пока не ясно, как будем считать обращения, потом посмотрим."),
+        ];
+        let (text, hits) = verify_decisions("Решили:\n- Поддержка первой линии передается подрядчику с первого числа.", &segs);
+        assert!(text.contains("• Поддержка первой линии"), "{text}");
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
     fn block_without_confirmed_items_is_replaced_by_a_plain_statement() {
         let body = "Обсуждали релиз.\n\n**Решили:**\n- запустить рекламную кампанию в соцсетях\n- повысить цены на подписку\n\nВ целом встреча прошла спокойно.";
         let (text, hits) = verify_decisions(body, &record());
@@ -362,6 +384,18 @@ mod tests {
     fn plain_removes_list_marker_and_time() {
         assert_eq!(plain("  - решили выпустить [1:05] в четверг "), "решили выпустить в четверг");
         assert_eq!(plain("**Решили**"), "Решили");
+        assert_eq!(plain("7. Поддержку передать подрядчику"), "Поддержку передать подрядчику");
+        assert_eq!(plain("12) с 1.5 процента"), "с 1.5 процента", "дробное число не трогаем");
+        assert_eq!(plain("19 числа демонстрация"), "19 числа демонстрация");
+    }
+
+    #[test]
+    fn list_number_is_not_taken_for_a_claimed_number() {
+        // Найдено на живой записи (PLAN L10): в расшифровке есть цифры, номер пункта «7» там не встречался.
+        let segs = vec![seg(0, "Решили передать поддержку первой линии подрядчику, пункт 12 в плане.")];
+        let (text, hits) = verify_decisions("Решили:\n7. Поддержку первой линии передать подрядчику", &segs);
+        assert!(text.contains("• Поддержку первой линии"), "{text}");
+        assert_eq!(hits.len(), 1);
     }
 
     #[test]

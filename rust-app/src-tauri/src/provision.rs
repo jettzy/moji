@@ -260,6 +260,12 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     });
 
     let model_ready = resolve(&ctx.settings.llm, &models, ctx.ollama_dir).is_ok();
+    let base = "Пишет ответы на вопросы по записи. Без неё ответы собираются из найденных фраз.";
+    let description = match llm_model(ctx.settings) {
+        // Описание модели каталога несёт предупреждение, что лёгкая модель отвечает проще.
+        Some(m) => format!("{base} {}", m.description),
+        None => base.to_string(),
+    };
     let (title, size) = match (&ctx.settings.llm, llm_model(ctx.settings)) {
         (_, Some(m)) => (format!("Языковая модель, {}", m.title), m.size),
         (LlmChoice::Ollama(name), _) => (format!("Языковая модель, {name} (Ollama)"), 0),
@@ -268,7 +274,7 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     out.push(Component {
         id: LLM.into(),
         title,
-        description: "Пишет ответы на вопросы по записи. Без неё ответы собираются из найденных фраз.".into(),
+        description,
         size: if model_ready { 0 } else { size },
         installed: model_ready,
         required: false,

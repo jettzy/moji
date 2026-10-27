@@ -4,6 +4,7 @@ import { h, clear, formatTime, formatDate, formatDuration, speakerColor, speaker
 import { T } from "../strings.js";
 import { contextMenu, menuButton } from "../controls.js";
 import { createTextSearch } from "./textsearch.js";
+import { createSelectionAsk } from "./selection-ask.js";
 import { icon } from "../icons.js";
 import { get, set } from "../state.js";
 import { api, audioUrl } from "../api.js";
@@ -144,6 +145,8 @@ function askPanel(meta, player) {
   const clearBtn = h("button.btn.btn--icon.btn--tiny", { type: "button", hidden: true, "aria-label": T.ask.clear, title: T.ask.clear, onclick: async () => { if (await actions.clearChat(meta.id)) paint(); } }, icon("bin", 16));
   const send = h("button.btn.btn--primary.btn--send", { type: "submit", "aria-label": T.ask.send, title: T.ask.send }, icon("arrow-up", 20));
   let busy = false;
+  /** Помечает кнопку «Вопросы», если ответ пришёл при закрытом окне (задаётся ниже). */
+  let newAnswerMark = () => {};
 
   const bubble = (msg) => {
     if (msg.role === "user") return h("div.bubble.bubble--user", null, msg.text);
@@ -275,13 +278,224 @@ function askPanel(meta, player) {
     const now = get().chats;
     set({ chats: { ...now, [meta.id]: [...(now[meta.id] ?? []), reply] } });
     paint({ toAnswer: true });
+    newAnswerMark();
     actions.saveChat(meta.id);
   }
 
   const form = h("form.ask__form", { onsubmit: (e) => { e.preventDefault(); submit(input.value); } }, input, send);
   paint();
   actions.loadChat(meta.id).then(paint);
-  return h("aside.panel.panel--sticky", null, h("div.ask", null, h("div.ask__head", null, h("h2.t-title-20", null, T.ask.title), clearBtn), log, form));
+
+  // В узком окне (до 1200 px) панель вопросов — всплывающее окно справа снизу, открывается кнопкой «Вопросы».
+  // В широком окне эти кнопки скрыты стилями, панель стоит второй колонкой.
+  const narrow = window.matchMedia("(max-width: 1200px)");
+  const minBtn = h("button.btn.btn--icon.btn--tiny.ask__popup-only", { type: "button", onclick: () => setMinimized(!aside.classList.contains("ask-popup--min")) });
+  const closeBtn = h("button.btn.btn--icon.btn--tiny.ask__popup-only", { type: "button", "aria-label": T.ask.close, title: T.ask.close, onclick: () => closePopup() }, icon("x", 16));
+  // «Наверх» есть и в ленте вопросов: у неё своя прокрутка, как у текста расшифровки.
+  const logToTop = h("button.btn.btn--icon.to-top.to-top--ask", { type: "button", hidden: true, "aria-label": T.record.toTop, title: T.record.toTop, onclick: () => log.scrollTo({ top: 0, behavior: "smooth" }) }, icon("chevron-up", 20));
+  log.addEventListener("scroll", () => { logToTop.hidden = log.scrollTop < 300; });
+  // Ручка на верхней кромке: тянется вверх и вниз; если дотянуть почти до низа, панель сворачивается до строки ввода.
+  const grip = h("div.ask__grip.ask__popup-only", { role: "separator", "aria-orientation": "horizontal", "aria-label": T.ask.resize, title: T.ask.resize, tabIndex: 0 });
+  const aside = h("aside.panel.panel--sticky.ask-popup", null,
+    grip,
+    h("div.ask", null, h("div.ask__head", null, h("h2.t-title-20", null, T.ask.title), h("div.ask__tools", null, clearBtn, minBtn, closeBtn)), log, form, logToTop));
+  // Кнопка открывает панель и пропадает, пока панель открыта; возвращается, когда панель закрыли совсем.
+  const fab = h("button.btn.btn--primary.ask-fab", { type: "button", "aria-expanded": "false", onclick: () => openPopup() }, icon("chat-bubbles", 20), h("span", null, T.ask.open), h("i.ask-fab__dot", { title: T.ask.newAnswer }));
+
+  const isOpen = () => aside.classList.contains("ask-popup--open");
+  const isMin = () => aside.classList.contains("ask-popup--min");
+
+  // Сколько места сверху нельзя занимать: плеер, шапка текста (поиск, говорящие, «Определить заново») и ещё строка текста.
+  // Подсказку про говорящих не считаем: при прокрутке она прячется.
+  let reserve = 320;
+  /** Высота прокручиваемой области: в самом узком окне список записей лежит сверху, и она ниже окна. */
+  let avail = window.innerHeight;
+  const scrollerEl = () => document.querySelector(".player")?.closest(".page")?.parentElement ?? null;
+  const syncReserve = () => {
+    const scroller = scrollerEl();
+    if (scroller) {
+      avail = scroller.clientHeight;
+      document.documentElement.style.setProperty("--ask-avail", `${avail}px`);
+    }
+    const head = document.querySelector(".text-head");
+    const pl = document.querySelector(".player");
+    if (!head || !pl) return;
+    const pad = parseFloat(getComputedStyle(pl.parentElement).paddingTop) || 0;
+    // Высота шапки без подсказки: до нижней кромки последнего её элемента плюс нижний отступ.
+    const last = [...head.children].filter((el) => !el.classList.contains("speakers__hint")).at(-1);
+    const headH = last ? last.getBoundingClientRect().bottom - head.getBoundingClientRect().top + (parseFloat(getComputedStyle(head).paddingBottom) || 0) : head.offsetHeight;
+    reserve = Math.round(pad + pl.offsetHeight + headH + 72);
+    document.documentElement.style.setProperty("--ask-reserve", `${reserve}px`);
+    // Резерв мог уточниться (страницу прокрутили, шапка встала на место): высоту выбираем заново, а не оставляем зажатой по старому.
+    if (isOpen() && !isMin() && !aside.classList.contains("ask-popup--dragging")) applyHeight(panelH);
+  };
+  /** Высота окна нужна странице: кнопка «Наверх» текста поднимается над ним, чтобы окно её не закрывало. */
+  const syncHeight = () => {
+    syncReserve();
+    document.documentElement.style.setProperty("--ask-h", isOpen() && narrow.matches ? `${aside.offsetHeight + 12}px` : "0px");
+  };
+  const sizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(syncHeight) : null;
+  sizeObserver?.observe(aside);
+  narrow.addEventListener("change", syncHeight);
+  window.addEventListener("resize", syncHeight);
+
+  // Высота панели: пока не меняли, действует стиль по умолчанию (половина окна). Выбор запоминается.
+  const HEIGHT_KEY = "askPanelHeight";
+  const MIN_H = 160;
+  /** Ниже этой высоты при перетаскивании панель сворачивается. */
+  const SNAP_MIN = 140;
+  let panelH = 0;
+  try {
+    panelH = Number(localStorage.getItem(HEIGHT_KEY)) || 0;
+  } catch {
+    // Хранилище недоступно: высота действует до закрытия окна.
+  }
+  const maxH = () => Math.max(MIN_H, avail - reserve);
+  const applyHeight = (px) => {
+    if (isMin()) aside.style.height = "";
+    else aside.style.height = px ? `${Math.round(Math.min(Math.max(px, 0), maxH()))}px` : "";
+  };
+  const saveHeight = () => {
+    try {
+      localStorage.setItem(HEIGHT_KEY, String(panelH));
+    } catch {
+      // Не страшно: в следующий раз панель откроется с высотой по умолчанию.
+    }
+  };
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    syncReserve();
+    const startMin = isMin();
+    const startY = e.clientY;
+    const startH = aside.offsetHeight;
+    let h = startH;
+    let moved = false;
+    grip.setPointerCapture(e.pointerId);
+    aside.classList.add("ask-popup--dragging");
+    const move = (ev) => {
+      if (Math.abs(ev.clientY - e.clientY) > 3) moved = true;
+      h = Math.min(startH + (startY - ev.clientY), maxH());
+      if (h < SNAP_MIN) {
+        if (!isMin()) setMinimized(true);
+        return;
+      }
+      if (isMin()) setMinimized(false);
+      applyHeight(h);
+    };
+    let finished = false;
+    const up = () => {
+      if (finished) return;
+      finished = true;
+      grip.removeEventListener("pointermove", move);
+      aside.classList.remove("ask-popup--dragging");
+      if (isMin()) {
+        if (startMin && !moved) setMinimized(false);
+        return;
+      }
+      panelH = Math.min(Math.max(h, MIN_H), maxH());
+      applyHeight(panelH);
+      saveHeight();
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up, { once: true });
+    grip.addEventListener("pointercancel", up, { once: true });
+    // Если указатель потерян (окно потеряло фокус, отпустили за пределами окна), перетаскивание всё равно заканчивается.
+    grip.addEventListener("lostpointercapture", up, { once: true });
+  });
+  grip.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    syncReserve();
+    if (isMin()) {
+      if (e.key === "ArrowUp") setMinimized(false);
+      return;
+    }
+    const next = (panelH || aside.offsetHeight) + (e.key === "ArrowUp" ? 24 : -24);
+    if (next < MIN_H) {
+      setMinimized(true);
+      return;
+    }
+    panelH = Math.min(next, maxH());
+    applyHeight(panelH);
+    saveHeight();
+  });
+
+  /** Если панель закрывает шапку текста (поиск, говорящие), прокручиваем страницу так, чтобы шапка встала под плеером. */
+  function revealHead() {
+    const head = document.querySelector(".text-head");
+    const pl = document.querySelector(".player");
+    const scroller = pl?.closest(".page")?.parentElement;
+    if (!head || !scroller || !narrow.matches) return;
+    const panelTop = scroller.getBoundingClientRect().bottom - aside.offsetHeight;
+    if (head.getBoundingClientRect().bottom <= panelTop) return;
+    const pad = parseFloat(getComputedStyle(pl.parentElement).paddingTop) || 0;
+    const delta = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top - pad - pl.offsetHeight;
+    if (delta > 1) scroller.scrollBy({ top: delta, behavior: "smooth" });
+  }
+
+  function setMinimized(on) {
+    aside.classList.toggle("ask-popup--min", on);
+    applyHeight(panelH);
+    const label = on ? T.ask.expand : T.ask.minimize;
+    minBtn.setAttribute("aria-label", label);
+    minBtn.title = label;
+    minBtn.replaceChildren(icon(on ? "chevron-up" : "chevron-down", 16));
+    if (!on) log.scrollTop = log.scrollHeight;
+  }
+  function openPopup() {
+    syncReserve();
+    aside.classList.add("ask-popup--open");
+    fab.setAttribute("aria-expanded", "true");
+    fab.hidden = true;
+    fab.classList.remove("ask-fab--new");
+    setMinimized(false);
+    syncHeight();
+    revealHead();
+    requestAnimationFrame(() => input.focus({ preventScroll: true }));
+  }
+  function closePopup() {
+    aside.classList.remove("ask-popup--open");
+    fab.setAttribute("aria-expanded", "false");
+    fab.hidden = false;
+    syncHeight();
+    fab.focus();
+  }
+  const onKey = (e) => {
+    if (e.key === "Escape" && narrow.matches && aside.classList.contains("ask-popup--open") && !document.querySelector(".menu, .modal")) closePopup();
+  };
+  document.addEventListener("keydown", onKey);
+  setMinimized(false);
+  newAnswerMark = () => {
+    if (!aside.classList.contains("ask-popup--open")) fab.classList.add("ask-fab--new");
+  };
+
+  /** Вопрос по цитате: открывает панель (в узком окне), кладёт цитату в поле и ставит курсор в конец. */
+  function askAbout(quote) {
+    if (narrow.matches) {
+      if (!isOpen()) openPopup();
+      else if (isMin()) setMinimized(false);
+    }
+    input.value = T.ask.quote(quote);
+    requestAnimationFrame(() => {
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+  }
+
+  return {
+    el: aside,
+    fab,
+    askAbout,
+    destroy() {
+      document.removeEventListener("keydown", onKey);
+      narrow.removeEventListener("change", syncHeight);
+      window.removeEventListener("resize", syncHeight);
+      sizeObserver?.disconnect();
+      document.documentElement.style.removeProperty("--ask-h");
+      document.documentElement.style.removeProperty("--ask-reserve");
+      document.documentElement.style.removeProperty("--ask-avail");
+    },
+  };
 }
 
 export function mountRecord(root) {
@@ -394,7 +608,7 @@ export function mountRecord(root) {
   const sentences = groupSentences(segments);
   const textEls = sentences.map((seg) => h("span.seg__text", null, seg.text));
   const rows = sentences.map((seg, i) => {
-    const row = h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => player.playFrom(seg.start_ms) },
+    const row = h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => { if (!window.getSelection()?.isCollapsed) return; player.playFrom(seg.start_ms); } },
       h("span.seg__time.t-subtitle", null, `${formatTime(seg.start_ms)}–${formatTime(seg.end_ms)}`),
       h("span", null,
         seg.speaker != null && label(seg.speaker),
@@ -457,35 +671,77 @@ export function mountRecord(root) {
   };
   document.addEventListener("keydown", onKeydown);
 
+  // В узком окне плеер прилипает к верху, а шапка текста встаёт под него.
+  const syncPlayerHeight = () => root.style.setProperty("--player-h", `${player.el.offsetHeight}px`);
+  const sizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(syncPlayerHeight) : null;
+  sizeObserver?.observe(player.el);
+  // Как только шапка текста прилипла к плееру, подсказку про говорящих прячем: она занимает место.
+  const playerSentinel = h("div.player-sentinel");
+  const headSentinel = h("div.player-sentinel");
+  const textHead = h("div.text-head", null,
+    h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
+    speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag), redetectBtn) : null,
+    speakerIds.length && !hintHidden() ? speakersHint() : null,
+  );
+  let syncHint = () => {};
+  let playerObserver = null;
+
   audioUrl(meta.id).then((src) => src && player.setSource(src)).catch((e) => notify(e?.message ?? e));
 
   const extra = speakerIds.length ? [h("span.chip", null, icon("person", 16), T.record.speakersCount(speakerIds.length))] : [];
 
+  const ask = askPanel(meta, player);
+  const selectionAsk = createSelectionAsk({ container: transcriptEl, textEls, onAsk: (quote) => ask.askAbout(quote) });
   root.append(
     h("div.page.page--wide", null,
       header(meta, extra),
+      playerSentinel,
       player.el,
       h("div.split", null,
         h("section.panel.panel--text", null,
           // Шапка остаётся на виду при прокрутке: в узком окне прокручивается вся страница.
-          h("div.text-head", null,
-            h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
-            speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag), redetectBtn) : null,
-            speakerIds.length && !hintHidden() ? speakersHint() : null,
-          ),
+          headSentinel,
+          textHead,
           transcriptEl,
           toTop,
         ),
-        askPanel(meta, player),
+        ask.el,
       ),
+      ask.fab,
+      selectionAsk.el,
     ),
   );
+  syncPlayerHeight();
+  if (typeof IntersectionObserver === "function") {
+    const pad = parseFloat(getComputedStyle(player.el.parentElement).paddingTop) || 0;
+    // Прилипший плеер отступает от верха так же, как заголовок страницы, а щель над ним закрывается фоном.
+    playerObserver = new IntersectionObserver(([entry]) => player.el.classList.toggle("player--stuck", !entry.isIntersecting), { root, rootMargin: `-${pad}px 0px 0px 0px` });
+    playerObserver.observe(playerSentinel);
+  }
+  // Подсказка сворачивается, страница из-за этого укорачивается и браузер сдвигает прокрутку назад
+  // на высоту подсказки. Без запаса порог переключался бы туда-сюда и страница тряслась: поэтому
+  // прячем при прилипании, а возвращаем, только когда прокрутили заметно выше.
+  const HINT_RETURN_GAP = 120;
+  syncHint = () => {
+    const stuck = textHead.classList.contains("text-head--stuck");
+    const offset = headSentinel.getBoundingClientRect().top - root.getBoundingClientRect().top - parseFloat(getComputedStyle(player.el.parentElement).paddingTop) - player.el.offsetHeight;
+    if (!stuck && offset < 0) textHead.classList.add("text-head--stuck");
+    else if (stuck && offset > HINT_RETURN_GAP) textHead.classList.remove("text-head--stuck");
+  };
+  root.addEventListener("scroll", syncHint, { passive: true });
+  syncHint();
 
   return {
     update() {},
     destroy() {
       document.removeEventListener("keydown", onKeydown);
       root.removeEventListener("scroll", syncToTop);
+      root.removeEventListener("scroll", syncHint);
+      ask.destroy();
+      selectionAsk.destroy();
+      playerObserver?.disconnect();
+      sizeObserver?.disconnect();
+      root.style.removeProperty("--player-h");
       search.destroy();
       player.destroy();
     },

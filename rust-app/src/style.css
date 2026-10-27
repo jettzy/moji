@@ -116,7 +116,7 @@ h1, h2, h3, p { margin: 0; }
 .list-title { padding: var(--ui-space-16) var(--ui-space-8) var(--ui-space-6); color: var(--primary-60); }
 
 .main { min-width: 0; min-height: 0; overflow-y: auto; position: relative; }
-.page { max-width: 1040px; margin: 0 auto; padding: var(--ui-space-32) var(--ui-space-32) var(--ui-space-44); display: flex; flex-direction: column; gap: var(--ui-layout-section-gap); }
+.page { --page-pt: var(--ui-space-32); --page-px: var(--ui-space-32); max-width: 1040px; margin: 0 auto; padding: var(--page-pt) var(--page-px) var(--ui-space-44); display: flex; flex-direction: column; gap: var(--ui-layout-section-gap); }
 
 .section-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--ui-space-12); }
 .section-title--flat { margin: 0; }
@@ -138,6 +138,9 @@ h1, h2, h3, p { margin: 0; }
 .to-top { position: absolute; right: var(--ui-space-16); bottom: var(--ui-space-16); width: 44px; height: 44px; border-radius: 50%; background: var(--popover); color: var(--primary); box-shadow: var(--shadow-pop); z-index: 6; }
 .to-top:hover { background: var(--popover); filter: brightness(.96); }
 .to-top[hidden] { display: none; }
+.ask-selection { position: fixed; z-index: 45; box-shadow: var(--shadow-pop); }
+.ask-selection[hidden] { display: none; }
+.seg__text { user-select: text; }
 .tsearch__nav { display: inline-flex; }
 .tsearch__nav[hidden] { display: none; }
 .seg mark { padding: 0 2px; border-radius: 4px; background: var(--accent-yellow-background); color: inherit; box-shadow: 0 0 0 1px var(--accent-yellow); }
@@ -345,9 +348,15 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 
 /* ---------- Вопросы ---------- */
 
-.ask { display: flex; flex-direction: column; gap: var(--ui-space-12); padding: var(--ui-space-16); border-radius: var(--r-card); background: var(--card); height: 100%; min-height: 0; }
+.ask { position: relative; display: flex; flex-direction: column; gap: var(--ui-space-12); padding: var(--ui-space-16); border-radius: var(--r-card); background: var(--card); height: 100%; min-height: 0; }
 .ask__head { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-8); }
 .ask__head [hidden] { display: none; }
+.to-top.to-top--ask { position: absolute; right: var(--ui-space-16); bottom: 72px; z-index: 2; }
+.ask__grip { position: absolute; top: 0; left: 0; right: 0; height: 16px; z-index: 3; cursor: row-resize; touch-action: none; }
+.ask__grip::before { content: ""; position: absolute; left: 50%; top: 5px; width: 40px; height: 4px; margin-left: -20px; border-radius: var(--r-pill); background: var(--primary-20); transition: background-color var(--t-fast); }
+.ask__grip:hover::before, .ask__grip:focus-visible::before, .ask-popup--dragging .ask__grip::before { background: var(--primary-50); }
+.ask__tools { display: flex; align-items: center; gap: var(--ui-space-4); }
+.ask__popup-only, .ask-fab { display: none; }
 .ask__log { display: flex; flex-direction: column; gap: var(--ui-space-12); overflow-y: auto; flex: 1; min-height: 0; }
 .ask__empty { color: var(--primary-60); display: flex; flex-direction: column; gap: var(--ui-space-10); }
 .ask__form { display: flex; gap: var(--ui-space-8); }
@@ -446,19 +455,47 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 /* ---------- Адаптив ----------
    Окно приложения не уже 880 px (tauri.conf.json); ступени ниже нужны для браузера и проверки. */
 
-@media (max-width: 1000px) {
-  .split { grid-template-columns: 1fr; }
-  .text-head { position: sticky; top: 0; z-index: 5; padding: var(--ui-space-8) 0; background: var(--background); }
-  .to-top { position: fixed; right: var(--ui-space-24); bottom: var(--ui-space-24); }
+/* Две колонки (текст и вопросы) нужны, пока тексту хватает ширины; уже 1200 px они сжимают расшифровку до 300 px. */
+@media (max-width: 1200px) {
+  /* Блок исчезает из раскладки: панель вопросов прилипает к низу окна относительно всей страницы, а не только этого блока
+     (иначе высокая панель не поднимается выше его верха и поле ввода уезжает за край окна). */
+  .split { display: contents; }
+  /* Плеер прилипает к верху, шапка текста встаёт под него (--player-h выставляет record.js). */
+  /* Под скруглённой карточкой лежит прямоугольная подложка цвета страницы (::before): иначе в углах просвечивает текст.
+     Пока плеер прилип, подложка дотягивается до верха окна и закрывает щель над ним. */
+  .player { position: sticky; top: var(--page-pt); z-index: 6; isolation: isolate; background: transparent; }
+  .player::before { content: ""; position: absolute; inset: 0; z-index: -2; background: var(--background); }
+  .player::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--card); }
+  .player--stuck::before { top: calc(-1 * var(--page-pt)); }
+  .player-sentinel { height: 0; }
+  .text-head--stuck .speakers__hint { display: none; }
+  .text-head { position: sticky; top: calc(var(--page-pt) + var(--player-h, 0px)); z-index: 5; padding: var(--ui-space-8) 0; background: var(--background); }
+  .to-top { position: fixed; right: var(--ui-space-24); bottom: max(calc(var(--ui-space-24) + 60px), var(--ask-h, 0px)); z-index: 35; }
   .page--wide { height: auto; }
   .page--wide .split { grid-template-rows: none; }
   .page--wide .transcript { overflow: visible; }
-  .ask { height: auto; max-height: 70vh; }
+  /* Кнопка «Вопросы» делит экран на две части (не окно): сверху расшифровка, снизу вопросы (половина высоты, вплотную к низу).
+     Окно стоит в потоке страницы, поэтому в конце записи текст не прячется под ним. Кнопка «Вопросы» пропадает, пока панель открыта.
+     Высоту панели меняет ручка на верхней кромке, «Наверх» текста поднимается на границу частей (--ask-h выставляет record.js). */
+  .page--wide .ask-popup { display: none; position: sticky; top: auto; bottom: 0; z-index: 30; flex: none; height: clamp(260px, 50vh, 520px); max-height: max(160px, calc(var(--ask-avail, 100vh) - var(--ask-reserve, 320px))); margin-inline: calc(-1 * var(--page-px)); border-top: 1px solid var(--primary-10); background: linear-gradient(var(--card), var(--card)), var(--background); }
+  .page--wide .ask-popup--open { display: flex; }
+  .page--wide .ask-popup--min { height: auto; }
+  /* Это часть экрана, а не окно: на всю ширину области, без тени и скруглений. */
+  .ask-popup .ask { height: 100%; padding: var(--ui-space-12) var(--page-px) var(--ui-space-16); border-radius: 0; background: transparent; }
+  .ask-popup { overflow: hidden; }
+  .ask-popup--dragging, .ask-popup--dragging * { user-select: none; cursor: row-resize; }
+  .ask-popup--min .ask__log, .ask-popup--min .to-top--ask { display: none; }
+  .to-top.to-top--ask { right: calc(var(--page-px) + var(--ui-space-20)); }
+  .ask__popup-only { display: inline-flex; }
+  .ask-fab { display: inline-flex; position: fixed; right: var(--ui-space-24); bottom: var(--ui-space-24); z-index: 40; height: 48px; padding: 0 var(--ui-space-20) 0 var(--ui-space-16); border-radius: var(--r-pill); box-shadow: var(--shadow-pop); }
+  .ask-fab[hidden] { display: none; }
+  .ask-fab__dot { display: none; position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--on-accent); }
+  .ask-fab--new .ask-fab__dot { display: block; }
 }
 
 @media (max-width: 900px) {
   .shell { grid-template-columns: 264px minmax(0, 1fr); }
-  .page { padding: var(--ui-space-24) var(--ui-space-20) var(--ui-space-32); }
+  .page { --page-pt: var(--ui-space-24); --page-px: var(--ui-space-20); padding: var(--page-pt) var(--page-px) var(--ui-space-32); }
   .setup-row { grid-template-columns: auto auto minmax(0, 1fr); }
   .setup-row > :last-child { grid-column: 3; justify-self: start; }
   .card__row { flex-wrap: wrap; }
@@ -471,7 +508,7 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 @media (max-width: 640px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { max-height: 38vh; border-right: 0; border-bottom: 1px solid var(--primary-8); }
-  .page { padding: var(--ui-space-16) var(--ui-space-16) var(--ui-space-24); }
+  .page { --page-pt: var(--ui-space-16); --page-px: var(--ui-space-16); padding: var(--page-pt) var(--page-px) var(--ui-space-24); }
   .setup-footer { flex-wrap: wrap; }
   .record-head__actions .btn:not(.btn--icon) { flex: 1 1 auto; }
 }

@@ -11,6 +11,7 @@ import { clickText, root, sleep, startApp } from "./lib/harness.mjs";
 const outDir = join(root, "snapshots");
 const THEMES = ["light", "dark"];
 const SIZES = [
+  { width: 640, height: 760 },
   { width: 900, height: 700 },
   { width: 1040, height: 700 },
   { width: 1400, height: 900 },
@@ -37,6 +38,53 @@ function findTextProblems() {
     }
   }
   return out;
+}
+
+/** Узкая запись: плеер при прокрутке, панель вопросов (открытая и свёрнутая), кнопка у выделения. */
+async function narrowRecord(page, shot, problems, label) {
+  await page.evaluate(() => {
+    let box = document.querySelector(".player").parentElement;
+    while (box && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) box = box.parentElement;
+    box.scrollTop = 400;
+  });
+  await shot("3b-record-scrolled");
+
+  await page.click(".ask-fab");
+  await sleep(1000);
+  await shot("3c-record-ask");
+  // Панель целиком в окне, поле вопроса и шапка текста на виду.
+  const layout = await page.evaluate(() => {
+    const r = (sel) => document.querySelector(sel).getBoundingClientRect();
+    return { panelTop: r(".ask-popup").top, headBottom: r(".text-head").bottom, inputBottom: r(".ask__form input").bottom, ih: innerHeight };
+  });
+  if (layout.inputBottom > layout.ih + 1) problems.push(`${label}/3c: поле вопроса ниже окна`);
+  if (layout.headBottom > layout.panelTop + 1) problems.push(`${label}/3c: панель закрывает шапку текста`);
+
+  await page.click(".ask__tools button[aria-label=\"Свернуть\"]");
+  await shot("3d-record-ask-min");
+  await page.click(".ask__tools button[aria-label=\"Закрыть\"]");
+
+  await page.evaluate(() => {
+    const els = document.querySelectorAll(".seg__text");
+    els[3].scrollIntoView({ block: "center" });
+    const range = document.createRange();
+    range.setStart(els[3].firstChild, 2);
+    range.setEnd(els[4].firstChild, Math.min(20, els[4].firstChild.length));
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  await sleep(400);
+  const button = await page.evaluate(() => {
+    const b = document.querySelector(".ask-selection");
+    if (!b || b.hidden) return null;
+    const r = b.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, iw: innerWidth, ih: innerHeight };
+  });
+  if (!button) problems.push(`${label}/3e: кнопка «Спросить об этом» не появилась`);
+  else if (button.left < 0 || button.right > button.iw || button.top < 0 || button.bottom > button.ih) problems.push(`${label}/3e: кнопка у выделения вне окна`);
+  await shot("3e-record-select");
+  await page.evaluate(() => window.getSelection().removeAllRanges());
 }
 
 async function main() {
@@ -85,6 +133,7 @@ async function main() {
           await shot(name);
         };
         await open("3-record", "Совещание", ".transcript");
+        if (size.width <= 1200) await narrowRecord(page, shot, problems, label);
         await open("4-processing", "Планёрка", ".card--queue");
         await open("5-error", "Звонок", ".empty--error");
 

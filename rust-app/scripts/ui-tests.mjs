@@ -137,6 +137,245 @@ test("запись: имя говорящего меняется на месте
   check((await text(page, ".player__time")) === before, "плеер сбросился при переименовании");
 });
 
+test("запись: в узком окне плеер остаётся на виду при прокрутке, пауза доступна", async (page) => {
+  await page.setViewport({ width: 900, height: 420 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const scrolled = await page.evaluate(() => {
+    let box = document.querySelector(".player").parentElement;
+    while (box && getComputedStyle(box).overflowY !== "auto" && getComputedStyle(box).overflowY !== "scroll") box = box.parentElement;
+    box.scrollTop = Math.round((box.scrollHeight - box.clientHeight) * 0.6);
+    return box.scrollTop;
+  });
+  check(scrolled > 100, `страница не прокрутилась (${scrolled}), проверка бессмысленна`);
+  await until(page, () => document.querySelector(".text-head--stuck"), "шапка текста прилипла");
+  check(await page.$eval(".speakers__hint", (el) => getComputedStyle(el).display === "none"), "подсказка про говорящих не спрятана при прокрутке");
+  check(await page.$eval(".player__speed", (el) => el.getBoundingClientRect().width > 0), "выбор скорости пропал у прилипшего плеера");
+  const gap = await page.evaluate(() => {
+    const p = document.querySelector(".player").getBoundingClientRect();
+    const t = document.querySelector(".text-head").getBoundingClientRect();
+    const page = document.querySelector(".page");
+    const pad = parseFloat(getComputedStyle(page).paddingTop);
+    return { top: Math.round(p.top - page.parentElement.getBoundingClientRect().top - pad), over: Math.round(t.top - p.bottom) };
+  });
+  check(gap.top <= 1 && gap.top >= -1, `отступ прилипшего плеера от верха не равен отступу заголовка (разница ${gap.top} px)`);
+  check(gap.over >= -1, `шапка текста наложилась на плеер: ${gap.over}`);
+  await page.click(".player__play");
+  check(await page.$eval(".player__play", (b) => b.getAttribute("aria-label")) === "Пауза", "пауза из прилипшего плеера не сработала");
+  // Сворачивание подсказки укорачивает страницу: прокрутка не должна дёргаться туда-обратно у порога.
+  const shaky = await page.evaluate(async () => {
+    let box = document.querySelector(".player").parentElement;
+    while (box && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) box = box.parentElement;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const head = document.querySelector(".text-head");
+    box.scrollTop = 0;
+    await wait(200);
+    let flips = 0;
+    let last = head.classList.contains("text-head--stuck");
+    let jumps = 0;
+    for (let y = 0; y <= 400; y += 10) {
+      box.scrollTop = y;
+      await wait(30);
+      const a = box.scrollTop;
+      await wait(50);
+      if (box.scrollTop !== a) jumps++;
+      const now = head.classList.contains("text-head--stuck");
+      if (now !== last) { flips++; last = now; }
+    }
+    return { flips, jumps };
+  });
+  check(shaky.jumps === 0 && shaky.flips <= 1, `прокрутка дёргается у порога сворачивания подсказки: ${JSON.stringify(shaky)}`);
+  await page.setViewport({ width: 1280, height: 760 });
+});
+
+test("запись: в узком окне вопросы делят экран, высота меняется, до низа панель сворачивается", async (page) => {
+  await page.setViewport({ width: 900, height: 760 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const shown = (sel) => page.$eval(sel, (el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== "none");
+  const rect = (sel) => page.$eval(sel, (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height, left: r.left, right: r.right }; });
+  const height = async () => (await rect(".ask-popup")).height;
+  /** Всё нужное на виду: шапка текста не под панелью, поле вопроса в окне и внутри панели. */
+  const layoutOk = async (when) => {
+    const panel = await rect(".ask-popup");
+    const head = await rect(".text-head");
+    const player = await rect(".player");
+    check(head.bottom <= panel.top + 1, `${when}: панель закрывает шапку текста (поиск, говорящие): шапка до ${head.bottom}, панель с ${panel.top}`);
+    check(head.top >= player.bottom - 1, `${when}: шапка текста наползла на плеер`);
+    for (const sel of [".tsearch__input", "button.speaker-tag", ".speakers .btn"]) {
+      const r = await rect(sel);
+      check(r.bottom <= panel.top + 1 && r.top >= player.bottom - 1, `${when}: ${sel} закрыт панелью или плеером`);
+    }
+    const input = await rect(".ask__form input");
+    check(input.top >= panel.top && input.bottom <= 760 && input.bottom <= panel.bottom, `${when}: поле вопроса вне видимой области: ${JSON.stringify(input)}`);
+    check(panel.bottom <= 761 && panel.bottom >= 759, `${when}: панель не у нижнего края: ${panel.bottom}`);
+    check(panel.left <= 270, `${when}: панель не на всю ширину области: ${panel.left}`);
+  };
+  const drag = async (toY) => {
+    const g = await rect(".ask__grip");
+    const x = (g.left + g.right) / 2;
+    await page.mouse.move(x, g.top + 6);
+    await page.mouse.down();
+    await page.mouse.move(x, toY, { steps: 8 });
+    await page.mouse.up();
+    await sleep(200);
+  };
+
+  check(await shown(".ask-fab"), "кнопки «Вопросы» нет в узком окне");
+  check(!(await shown(".ask-popup")), "панель вопросов открыта без нажатия");
+  const fabBg = () => page.$eval(".ask-fab", (el) => getComputedStyle(el).backgroundColor);
+  const before = await fabBg();
+  await page.hover(".ask-fab");
+  check(/^rgb\(/.test(await fabBg()) && (await fabBg()) === before, "при наведении кнопка «Вопросы» меняет фон (становится прозрачной)");
+  await page.click(".ask-fab");
+  await until(page, () => document.querySelector(".ask-popup--open"), "панель вопросов открылась");
+  check(!(await shown(".ask-fab")), "кнопка «Вопросы» осталась при открытой панели");
+  await until(page, () => document.activeElement === document.querySelector(".ask__form input"), "фокус в поле вопроса после открытия");
+  await sleep(900); // страница плавно прокручивается так, чтобы шапка текста встала под плеером
+  await layoutOk("после открытия");
+  const share = (await height()) / 760;
+  check(share > 0.3 && share < 0.55, `панель не занимает примерно половину высоты: ${share}`);
+
+  // Вверх до упора: поле вопроса остаётся на виду, шапка текста не закрыта.
+  await drag(0);
+  const tall = await height();
+  check(tall > share * 760 + 20, `ручка вверх не увеличила панель: ${tall}`);
+  await layoutOk("в полный размер");
+
+  // Вниз: высота уменьшается, а у самого низа панель сворачивается до заголовка и строки ввода, а не закрывается.
+  let g = await rect(".ask__grip");
+  await drag(g.top + 6 + 80);
+  const mid = await height();
+  check(mid < tall - 40 && mid > 150, `ручка вниз не уменьшила панель: ${tall} -> ${mid}`);
+  g = await rect(".ask__grip");
+  await drag(759);
+  check(await page.$eval(".ask-popup", (el) => el.classList.contains("ask-popup--open") && el.classList.contains("ask-popup--min")), "дотянутая до низа панель должна свернуться, а не закрыться");
+  check(!(await shown(".ask__log")), "лента не спряталась при сворачивании");
+  check(await shown(".ask__form input"), "поле вопроса пропало при сворачивании");
+  check(!(await shown(".ask-fab")), "кнопка «Вопросы» вернулась при сворачивании, а должна только при закрытии");
+  check((await height()) < 160, `свёрнутая панель слишком высокая: ${await height()}`);
+
+  // Из свёрнутого вида панель тянется вверх обратно.
+  await drag(300);
+  check(await page.$eval(".ask-popup", (el) => !el.classList.contains("ask-popup--min")), "панель не развернулась при вытягивании вверх");
+  await layoutOk("после разворачивания");
+
+  // Высота запоминается.
+  const saved = await height();
+  await page.reload();
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await page.click(".ask-fab");
+  await until(page, () => document.querySelector(".ask-popup--open"), "панель открылась после перезагрузки");
+  await sleep(900); // высота уточняется после плавной прокрутки страницы
+  check(Math.abs((await height()) - saved) < 8, `высота панели не запомнилась: было ${saved}, стало ${await height()}`);
+
+  // Кнопки панели: свернуть, развернуть, закрыть.
+  await page.click(".ask__tools button[aria-label=\"Свернуть\"]");
+  check(!(await shown(".ask__log")) && (await shown(".ask__form input")), "кнопка «Свернуть» не оставила только заголовок и поле");
+  await page.click(".ask__tools button[aria-label=\"Развернуть\"]");
+  check(await shown(".ask__log"), "кнопка «Развернуть» не вернула ленту");
+  await page.type(".ask__form input", "О чём запись?");
+  await page.keyboard.press("Enter");
+  await page.click(".ask__tools button[aria-label=\"Закрыть\"]");
+  check(!(await shown(".ask-popup")), "крестик не закрыл панель вопросов");
+  check(await shown(".ask-fab"), "кнопка «Вопросы» не вернулась после закрытия крестиком");
+  await until(page, () => document.querySelector(".ask-fab--new"), "метка нового ответа на кнопке", 15000);
+  await page.click(".ask-fab");
+  await page.keyboard.press("Escape");
+  check(!(await shown(".ask-popup")), "Esc не закрыл панель вопросов");
+
+  // Низкое окно: панель не заходит на шапку текста и там.
+  await page.setViewport({ width: 900, height: 480 });
+  await sleep(200);
+  await page.click(".ask-fab");
+  await sleep(900);
+  const lowPanel = await rect(".ask-popup");
+  const lowHead = await rect(".text-head");
+  check(lowHead.bottom <= lowPanel.top + 1, `в низком окне панель закрывает шапку текста: ${lowHead.bottom} > ${lowPanel.top}`);
+  const lowInput = await rect(".ask__form input");
+  check(lowInput.bottom <= 480 && lowInput.top >= lowPanel.top, "в низком окне поле вопроса вне видимой области");
+
+  await page.setViewport({ width: 1280, height: 760 });
+  check(!(await shown(".ask-fab")) && (await shown(".ask-popup")), "в широком окне панель должна стоять колонкой без кнопки");
+  const wideInput = await rect(".ask__form input");
+  check(wideInput.bottom <= 760, "в широком окне поле вопроса вне видимой области");
+});
+
+test("запись: выделенный текст — кнопка «Спросить об этом» кладёт цитату в вопрос", async (page) => {
+  await page.setViewport({ width: 900, height: 760 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const rect = (sel, i = 0) => page.$$eval(sel, (els, k) => { const r = els[k].getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; }, i);
+  const visible = (sel) => page.$eval(sel, (el) => !el.hidden && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().width > 0);
+  const selected = () => page.evaluate(() => String(window.getSelection()));
+  /** Тянет мышью от начала одной реплики до конца другой. */
+  const dragText = async (from, to) => {
+    await page.evaluate((i) => document.querySelectorAll(".seg__text")[i].scrollIntoView({ block: "center" }), from);
+    await sleep(200);
+    const a = await rect(".seg__text", from);
+    const b = await rect(".seg__text", to);
+    await page.mouse.move(a.x + 2, a.y + a.h / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + Math.min(b.w - 4, 160), b.y + b.h / 2, { steps: 10 });
+    await page.mouse.up();
+    await sleep(250);
+  };
+
+  // Выделение внутри одной реплики.
+  await dragText(1, 1);
+  check((await selected()).trim().length > 3, "мышью не выделился текст реплики");
+  check(await visible(".ask-selection"), "кнопка «Спросить об этом» не появилась у выделения");
+  const box = await rect(".ask-selection");
+  check(box.x >= 0 && box.y >= 0 && box.x + box.w <= 900 && box.y + box.h <= 760, `кнопка вне окна: ${JSON.stringify(box)}`);
+  check((await page.$eval(".player__play", (b) => b.getAttribute("aria-label"))) === "Воспроизвести", "выделение текста запустило воспроизведение");
+  const first = (await selected()).trim().replace(/\s+/g, " ");
+  await page.click(".ask-selection");
+  await until(page, () => document.querySelector(".ask-popup--open"), "панель вопросов не открылась по кнопке");
+  const value = () => page.$eval(".ask__form input", (el) => el.value);
+  check((await value()).startsWith("Про фрагмент «"), `цитата не попала в поле: ${await value()}`);
+  check((await value()).includes(first.split(" ")[0]), `в цитате нет выделенного текста: ${await value()}`);
+  check(!(await visible(".ask-selection")), "кнопка осталась после нажатия");
+  check((await selected()) === "", "выделение не сбросилось после вопроса");
+  await until(page, () => document.activeElement === document.querySelector(".ask__form input"), "фокус не в поле вопроса");
+  check(await page.$eval(".ask__form input", (el) => el.selectionStart === el.value.length), "курсор не в конце цитаты");
+
+  // Выделение через несколько реплик: во вставке нет времени и меток говорящих.
+  await page.click(".ask__tools button[aria-label=\"Закрыть\"]");
+  await dragText(0, 2);
+  check(await visible(".ask-selection"), "кнопка не появилась при выделении через несколько реплик");
+  await page.click(".ask-selection");
+  await until(page, () => document.querySelector(".ask-popup--open"), "панель не открылась по кнопке (несколько реплик)");
+  const multi = await value();
+  check(!/\d:\d\d/.test(multi), `в цитате осталось время: ${multi}`);
+  check(!/Говорящий/.test(multi), `в цитате остались метки говорящих: ${multi}`);
+  check(multi.length > 60, `цитата из нескольких реплик слишком короткая: ${multi}`);
+
+  // Выделение вне расшифровки кнопку не показывает.
+  await page.click(".ask__tools button[aria-label=\"Закрыть\"]");
+  await page.evaluate(() => {
+    const title = document.querySelector(".record-title");
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+  });
+  await sleep(300);
+  check(!(await visible(".ask-selection")), "кнопка появилась при выделении заголовка записи");
+
+  // Широкое окно: панель стоит колонкой, цитата попадает в поле.
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  await page.setViewport({ width: 1280, height: 760 });
+  await sleep(300);
+  await dragText(1, 1);
+  check(await visible(".ask-selection"), "в широком окне кнопка не появилась");
+  await page.click(".ask-selection");
+  await sleep(200);
+  check((await value()).startsWith("Про фрагмент «"), "в широком окне цитата не попала в поле");
+  check(!(await page.$(".ask-popup--open")), "в широком окне панель не должна открываться окном");
+  check(await page.evaluate(() => document.activeElement === document.querySelector(".ask__form input")), "в широком окне фокус не в поле вопроса");
+});
+
 test("говорящие: объединение двоих, смена говорящего у реплики, имя сохраняется", async (page) => {
   await openHome(page);
   await openRecord(page, "Совещание");
@@ -186,7 +425,7 @@ test("говорящие: меню реплики с клавиатуры, по�
 });
 
 test("вопросы: после ответа видно начало ответа, а не его конец", async (page) => {
-  await page.setViewport({ width: 1180, height: 760 });
+  await page.setViewport({ width: 1280, height: 760 });
   await openHome(page);
   await openRecord(page, "Совещание");
   await page.type(".ask__form input", "О чём запись?");

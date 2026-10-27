@@ -89,7 +89,7 @@ pub fn model_options(models_dir: &Path, ollama_dir: Option<&Path>) -> Vec<ModelO
 /// 1) прежний выбор пользователя, если он ещё доступен;
 /// 2) лучшая из найденных моделей Ollama;
 /// 3) скачанная модель каталога;
-/// 4) иначе рекомендуемая модель каталога (её придётся скачать).
+/// 4) иначе модель каталога по умолчанию (её придётся скачать).
 pub fn default_choice(previous: Option<&LlmChoice>, options: &[ModelOption]) -> LlmChoice {
     if let Some(prev) = previous {
         if options.iter().any(|o| &o.choice == prev && o.available) {
@@ -287,19 +287,19 @@ mod tests {
     #[test]
     fn default_prefers_previous_then_ollama_then_downloaded_then_recommended_download() {
         let (models, ollama) = (tmp_dir("d-m"), tmp_dir("d-o"));
-        // Ничего нет: предлагаем рекомендуемую модель каталога, её придётся скачать.
+        // Ничего нет: предлагаем модель каталога по умолчанию, её придётся скачать.
         let opts = model_options(&models, Some(&ollama));
         assert_eq!(default_choice(None, &opts), LlmChoice::Catalog("gemma-4-e4b".into()));
-        // Скачана лёгкая модель каталога: берём её, не качая рекомендуемую.
-        let _model_file = fake_catalog_model(&models, &super::super::models::GEMMA_E4B);
+        // Скачана большая модель каталога: берём её, а не предлагаем скачать модель по умолчанию.
+        let _model_file = fake_catalog_model(&models, &super::super::models::GEMMA_12B);
         let opts = model_options(&models, Some(&ollama));
-        assert_eq!(default_choice(None, &opts), LlmChoice::Catalog("gemma-4-e4b".into()));
+        assert_eq!(default_choice(None, &opts), LlmChoice::Catalog("gemma-4-12b".into()));
         // Появилась Ollama: она важнее скачанной модели каталога.
         fake_ollama(&ollama, "gemma4", "12b", 7_000);
         let opts = model_options(&models, Some(&ollama));
         assert_eq!(default_choice(None, &opts), LlmChoice::Ollama("gemma4:12b".into()));
         // Прежний выбор пользователя сохраняется, пока доступен.
-        let prev = LlmChoice::Catalog("gemma-4-e4b".into());
+        let prev = LlmChoice::Catalog("gemma-4-12b".into());
         assert_eq!(default_choice(Some(&prev), &opts), prev);
         // Недоступный прежний выбор заменяется.
         let gone = LlmChoice::Ollama("исчезла:1b".into());

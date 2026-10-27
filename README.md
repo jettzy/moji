@@ -57,3 +57,7 @@ npm run tauri build -- --bundles nsis
 - `primitives/`, `serega/` — дизайн-ресурсы.
 - `data/`, `models/` — локальные данные, не коммитятся.
 - `.claude/` — инструкции и harness для агентов.
+
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE): программу можно свободно использовать и изменять, но в копиях нужно сохранять указание автора. Лицензии сторонних компонентов: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

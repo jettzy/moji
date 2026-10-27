@@ -178,21 +178,26 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     let models = ctx.storage.models_dir();
     let mut out = Vec::new();
 
-    // Выбранная модель первой и обязательна, остальные можно скачать заранее, чтобы
-    // переключаться между ними без ожидания.
+    // Выбранная модель обязательна, остальные можно скачать заранее, чтобы переключаться
+    // между ними без ожидания. Порядок постоянный (по каталогу): при смене выбора строки
+    // не переставляются под курсором.
     let chosen = |m: &ModelSpec| m.name == ctx.settings.whisper_model;
-    let mut whisper: Vec<&ModelSpec> =
-        MODELS.iter().filter(|m| chosen(m) || OFFERED.contains(&m.name)).collect();
-    whisper.sort_by_key(|m| !chosen(m));
+    let whisper = MODELS.iter().filter(|m| chosen(m) || OFFERED.contains(&m.name));
     for spec in whisper {
         let installed = spec.is_installed(&models);
+        let quality = match spec.name {
+            "tiny" => "Самая маленькая, только для проверки.",
+            "small" => "Быстрая, хватает для чёткой речи.",
+            "medium" => "Точнее на шуме и акцентах, медленнее small.",
+            _ => "Самая точная, нужна видеокарта.",
+        };
         out.push(Component {
             id: whisper_id(spec.name),
             title: format!("Распознавание речи, Whisper {}", spec.name),
             description: if chosen(spec) {
-                "Превращает звук в текст. Выбрана в настройках, без неё расшифровка не работает.".into()
+                format!("{quality} Выбрана для расшифровки, без неё записи не расшифруются.")
             } else {
-                "Другая модель распознавания. Скачайте заранее, чтобы переключаться без ожидания.".into()
+                format!("{quality} Можно скачать заранее и переключаться без ожидания.")
             },
             size: if installed { 0 } else { spec.size },
             installed,
@@ -433,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn chosen_model_goes_first_and_tiny_is_offered_only_when_chosen() {
+    fn order_is_stable_chosen_is_required_and_tiny_is_offered_only_when_chosen() {
         let dir = tmp("chosen");
         let storage = Storage::open(dir.clone()).unwrap();
         let settings = Settings { whisper_model: "large-v3".into(), ..Settings::default() };
@@ -441,7 +446,8 @@ mod tests {
         let c = components_with(&ctx, false);
         let whisper: Vec<_> =
             c.iter().filter(|c| kind(&c.id) == WHISPER).map(|c| (c.id.as_str(), c.required)).collect();
-        assert_eq!(whisper, [("whisper:large-v3", true), ("whisper:small", false), ("whisper:medium", false)]);
+        assert_eq!(whisper, [("whisper:small", false), ("whisper:medium", false), ("whisper:large-v3", true)]);
+        assert!(c[2].description.contains("Самая точная") && c[2].description.contains("Выбрана"), "{}", c[2].description);
         let settings = Settings { whisper_model: "tiny".into(), ..Settings::default() };
         let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
         assert_eq!(components_with(&ctx, false)[0].id, "whisper:tiny");

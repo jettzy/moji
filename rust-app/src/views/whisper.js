@@ -29,6 +29,9 @@ export function createWhisperModels({ onChoose }) {
   const el = h("div.models", { role: "radiogroup", "aria-label": T.settings.whisper.label });
   /** Отмеченные для скачивания. Выбранная, но не скачанная модель отмечается сама. */
   const marked = new Set();
+  let lastSignature = "";
+  /** Полоса и подпись хода каждой модели: их обновляем на месте. */
+  const live = new Map();
 
   function components() {
     const list = get().setup?.components ?? [];
@@ -43,6 +46,35 @@ export function createWhisperModels({ onChoose }) {
     const progress = get().setupProgress ?? {};
     // Пока статус не пришёл, не показываем ни «скачана», ни размер, только выбор.
     const known = comps.size > 0;
+    for (const name of NAMES) {
+      const id = idOf(name);
+      const c = comps.get(id);
+      if (c && c.installed) marked.delete(id);
+      if (name === chosen && c && !c.installed && !installing && !progress[id]) marked.add(id);
+    }
+
+    // Ход скачивания приходит много раз в секунду. Если состав блока не изменился, обновляем
+    // только полосы и подписи: пересозданная кнопка теряла бы щелчок и фокус.
+    const signature = JSON.stringify([
+      chosen,
+      installing,
+      [...comps.values()].map((c) => [c.id, c.installed, c.size]),
+      [...marked].sort(),
+      NAMES.map((name) => progress[idOf(name)]?.state ?? null),
+    ]);
+    if (signature === lastSignature) {
+      for (const [id, { fill, line }] of live) {
+        const p = progress[id];
+        if (fill && p?.total) fill.style.width = `${Math.min(100, (p.done / p.total) * 100)}%`;
+        if (line) {
+          line.textContent = progressText(p);
+          line.hidden = !line.textContent;
+        }
+      }
+      return;
+    }
+    lastSignature = signature;
+    live.clear();
     const focused = el.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
 
     const rows = NAMES.map((name) => {
@@ -52,8 +84,6 @@ export function createWhisperModels({ onChoose }) {
       const active = installing && p && ["start", "progress", "retry"].includes(p.state);
       const selected = name === chosen;
       const [title, hint] = t.options[name];
-      if (c && c.installed) marked.delete(id);
-      if (selected && c && !c.installed && !installing && !p) marked.add(id);
 
       const status = !known
         ? null
@@ -75,7 +105,12 @@ export function createWhisperModels({ onChoose }) {
               h("span.t-subtitle.muted", null, formatBytes(c?.size ?? 0)),
             );
 
-      const line = progressText(p);
+      const text = progressText(p);
+      const fill = active ? h("div.progress__bar", { style: p.total ? `width: ${Math.min(100, (p.done / p.total) * 100)}%` : "" }) : null;
+      const line = c && !c.installed
+        ? h("div.t-subtitle.model__line" + (p?.state === "error" ? ".model__line--error" : ""), { role: "status", hidden: !text }, text)
+        : null;
+      live.set(id, { fill, line });
       return h("div.model" + (selected ? ".model--selected" : "") + (active ? ".model--active" : ""), null,
         h("button.model__pick", {
           type: "button",
@@ -95,9 +130,8 @@ export function createWhisperModels({ onChoose }) {
           ),
         ),
         status,
-        active ? h("div.progress.model__progress", null,
-          h("div.progress__bar", { style: p.total ? `width: ${Math.min(100, (p.done / p.total) * 100)}%` : "" })) : null,
-        line ? h("div.t-subtitle.model__line" + (p?.state === "error" ? ".model__line--error" : ""), { role: "status" }, line) : null,
+        fill ? h("div.progress.model__progress", null, fill) : null,
+        line,
       );
     });
 

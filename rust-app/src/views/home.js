@@ -1,6 +1,6 @@
 // Главный экран: приветствие, зона загрузки и очередь обработки.
 
-import { h, clear } from "../ui.js";
+import { h, clear, formatBytes } from "../ui.js";
 import { T } from "../strings.js";
 import { icon } from "../icons.js";
 import { get } from "../state.js";
@@ -97,9 +97,11 @@ export function mountHome(root) {
   });
 
   const queueBox = h("div");
+  const modelBox = h("div");
   clear(root).append(
     h("div.page", null,
       h("div.hero", null, title, h("p.muted", null, T.home.privacy)),
+      modelBox,
       drop,
       queueBox,
     ),
@@ -107,7 +109,44 @@ export function mountHome(root) {
 
   const animation = seregaGentle(title, { phrases: [T.home.title] });
 
+  /**
+   * Выбранная модель Whisper не скачана: записи примутся, но упадут с ошибкой. Предупреждаем
+   * до загрузки и даём скачать модель здесь же. Кнопка пересоздаётся, только когда меняется состояние.
+   */
+  let modelSignature = "";
+  function updateModel() {
+    const { setup, setupProgress } = get();
+    const c = setup?.components.find((x) => x.required && !x.installed && x.id.startsWith("whisper:"));
+    const p = c && setupProgress[c.id];
+    const busy = Boolean(setup?.installing);
+    const signature = c ? JSON.stringify([c.id, busy, p?.state ?? null]) : "";
+    const text = () => {
+      if (p?.state === "error") return p.error ?? T.setup.downloadFailed;
+      if (busy && p?.total) return T.home.modelDownloading(Math.min(100, Math.floor((p.done / p.total) * 100)));
+      return T.home.modelMissing(c.id.split(":")[1]);
+    };
+    if (signature === modelSignature) {
+      const line = modelBox.querySelector(".model-warn__text");
+      if (line && c) line.textContent = text();
+      return;
+    }
+    modelSignature = signature;
+    clear(modelBox);
+    if (!c) return;
+    modelBox.append(
+      h("div.setup-warn.model-warn", { role: "status" },
+        icon("exclamation", 20),
+        h("span.model-warn__text", null, text()),
+        busy
+          ? null
+          : h("button.btn.btn--small.btn--primary", { type: "button", onclick: () => actions.setupInstall([c.id]) },
+              icon("download", 16), T.home.modelDownload(formatBytes(c.size))),
+      ),
+    );
+  }
+
   function update() {
+    updateModel();
     const { records, progress } = get();
     const queue = records.filter((r) => r.status === "processing" || r.status === "queued");
     const cards = [...queueBox.querySelectorAll(".card--queue")];

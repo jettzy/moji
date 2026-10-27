@@ -22,6 +22,9 @@ export function mountSetup(root) {
   let selected = new Set();
   let initialised = false;
   let animation;
+  let actionsSignature = "";
+  /** Обязательная модель Whisper при прошлой отрисовке: при смене выбора новая отмечается сама. */
+  let lastRequired = null;
   const rows = new Map();
 
   const subtitle = h("p.muted", null, T.setup.subtitle);
@@ -102,6 +105,21 @@ export function mountSetup(root) {
       );
     }
 
+    // Другую модель Whisper можно сразу сделать основной: иначе пользователь качает large,
+    // а расшифровка по-прежнему ждёт выбранную small.
+    if (kind(c.id) === "whisper" && !c.required) {
+      extra.push(
+        h("button.btn.btn--small.setup-row__use", {
+          type: "button",
+          disabled: installing,
+          onclick: (e) => {
+            e.preventDefault();
+            actions.chooseWhisper(c.id.split(":")[1]);
+          },
+        }, T.setup.useModel),
+      );
+    }
+
     const el = h("label.setup-row" + (c.installed ? ".setup-row--done" : ""), null,
       box,
       h("span.setup-row__icon", null, icon(c.installed ? "check-circle" : ICON[kind(c.id)] ?? "file", 20)),
@@ -126,6 +144,12 @@ export function mountSetup(root) {
       selected = new Set(status.components.filter((c) => !c.installed && (c.required || kind(c.id) !== "whisper")).map((c) => c.id));
       initialised = true;
     }
+    const required = status.components.find((c) => c.required)?.id ?? null;
+    if (lastRequired && required !== lastRequired && required) {
+      selected.add(required);
+      selected.delete(lastRequired);
+    }
+    lastRequired = required;
     rows.clear();
     clear(list).append(...status.components.map((c) => buildRow(c, status)));
     note.replaceChildren();
@@ -154,7 +178,8 @@ export function mountSetup(root) {
       text.classList.toggle("setup-row__progress--error", p?.state === "error");
       text.classList.toggle("setup-row__progress--warn", p?.state === "retry" || (p?.state === "progress" && Boolean(p.at) && Date.now() - p.at > STALL_MS));
       el.classList.toggle("setup-row--active", Boolean(active));
-      box.checked = selected.has(c.id) || Boolean(active);
+      // У установленного галочка не нужна: иначе он выглядит отмеченным для скачивания.
+      box.checked = !c.installed && (selected.has(c.id) || Boolean(active));
       if (!c.installed && selected.has(c.id)) {
         bytes += c.size;
         count += 1;
@@ -162,14 +187,23 @@ export function mountSetup(root) {
     }
 
     const requiredMissing = status.components.some((c) => c.required && !c.installed);
+    // Обязательную модель сняли: скачивание остального не поможет расшифровывать записи.
+    const requiredUnmarked = status.components.some((c) => c.required && !c.installed && !selected.has(c.id));
     summary.textContent = status.installing
       ? T.setup.installing
       : count
-        ? T.setup.selected(count, formatBytes(bytes))
+        ? T.setup.selected(count, formatBytes(bytes)) + (requiredUnmarked ? ` · ${T.setup.needRequired}` : "")
         : requiredMissing
           ? T.setup.needRequired
           : T.setup.allInstalled;
+    summary.classList.toggle("setup-summary--warn", !status.installing && requiredUnmarked);
 
+    // Кнопки пересоздаются только когда меняется их набор: patch() вызывается при каждом событии
+    // хода (скачивание, обработка записей), и щелчок между нажатием и отпусканием терялся бы,
+    // а фокус с клавиатуры слетал бы с кнопки «Остановить».
+    const signature = JSON.stringify([status.installing, count > 0, requiredMissing]);
+    if (signature === actionsSignature) return;
+    actionsSignature = signature;
     clear(actionsBox);
     if (status.installing) {
       actionsBox.append(h("button.btn", { type: "button", onclick: actions.setupCancel }, T.setup.stop));

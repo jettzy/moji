@@ -209,6 +209,7 @@ h1, h2, h3, p { margin: 0; }
 .menu { position: fixed; z-index: 100; overflow-y: auto; padding: var(--ui-space-6); border: 1px solid var(--primary-10); border-radius: var(--r-card); background: var(--popover); box-shadow: var(--shadow-pop); }
 .menu__item { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-12); padding: var(--ui-space-10) var(--ui-space-12); border-radius: var(--r-inner); cursor: pointer; }
 .menu__item--active { background: var(--card); }
+.menu__title { padding: var(--ui-space-6) var(--ui-space-12) var(--ui-space-4); }
 .menu__item[aria-selected="true"] { font-weight: 600; }
 .menu__text { display: flex; flex-direction: column; min-width: 0; }
 .menu__check { flex: none; display: grid; color: var(--accent-blue); }
@@ -322,7 +323,8 @@ h1, h2, h3, p { margin: 0; }
 .panel--sticky { position: sticky; top: var(--ui-space-24); }
 
 .speakers { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-8); }
-.speakers__hint { margin: 0; max-width: 72ch; }
+.speakers__hint { display: flex; align-items: flex-start; gap: var(--ui-space-6); margin: 0; max-width: 72ch; }
+.speakers__hint-close { flex: none; margin-top: -2px; }
 .speaker-tag { display: inline-flex; align-items: center; gap: var(--ui-space-6); height: var(--h-sm); padding: 0 var(--ui-space-10); border-radius: var(--r-pill); background: var(--accent-bg, var(--card)); color: var(--accent, var(--primary)); font-weight: 600; }
 button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 .speaker-tag__input { height: var(--h-sm); width: 160px; padding: 0 var(--ui-space-10); border: 1px solid var(--accent, var(--primary)); border-radius: var(--r-pill); background: var(--field); font: inherit; font-weight: 600; outline: none; }
@@ -427,6 +429,10 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 .setup-row__body { display: flex; flex-direction: column; gap: var(--ui-space-6); min-width: 0; }
 .setup-row__title { display: flex; align-items: center; gap: var(--ui-space-8); font-weight: 600; flex-wrap: wrap; }
 .setup-row__select { min-width: 0; width: 100%; max-width: 420px; height: var(--h-md); }
+.setup-row__use { align-self: flex-start; }
+.model-warn { align-items: center; margin-bottom: var(--ui-space-16); }
+.model-warn__text { flex: 1; }
+.setup-summary--warn { color: var(--primary-90); font-weight: 600; }
 .setup-row__progress { min-height: 18px; }
 .setup-row__progress:empty { display: none; }
 .setup-row__progress--error { color: var(--accent-red); }

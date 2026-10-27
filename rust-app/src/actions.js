@@ -268,6 +268,15 @@ export const actions = {
     return guard(() => api.setupCancel());
   },
 
+  /** Делает модель Whisper основной для новых записей и обновляет состав компонентов. */
+  async chooseWhisper(name) {
+    await guard(async () => {
+      const settings = get().settings ?? (await api.getSettings());
+      set({ settings: await api.setSettings({ ...settings, whisper_model: name }) });
+      await actions.setupRefresh();
+    });
+  },
+
   async chooseLlm(choice) {
     await guard(async () => {
       const settings = get().settings ?? (await api.getSettings());

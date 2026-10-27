@@ -77,17 +77,19 @@ let installing = false;
 let droppedOnce = false;
 let cancelSetup = false;
 
-/** Модели Whisper, как у бэкенда: выбранная первая и обязательна. */
+/** Модели Whisper, как у бэкенда: порядок постоянный, выбранная обязательна. */
+const QUALITY = {
+  small: "Быстрая, хватает для чёткой речи.",
+  medium: "Точнее на шуме и акцентах, медленнее small.",
+  "large-v3": "Самая точная, нужна видеокарта.",
+};
 function whisperComponents() {
   for (const c of components.filter((x) => x.id.startsWith("whisper:"))) {
-    const chosen = c.id === `whisper:${settings.whisper_model}`;
+    const name = c.id.split(":")[1];
+    const chosen = name === settings.whisper_model;
     c.required = chosen;
-    c.description = chosen
-      ? "Превращает звук в текст. Выбрана в настройках, без неё расшифровка не работает."
-      : "Другая модель распознавания. Скачайте заранее, чтобы переключаться без ожидания.";
+    c.description = `${QUALITY[name]} ${chosen ? "Выбрана для расшифровки, без неё записи не расшифруются." : "Можно скачать заранее и переключаться без ожидания."}`;
   }
-  const chosen = components.findIndex((x) => x.id === `whisper:${settings.whisper_model}`);
-  if (chosen > 0) components.unshift(components.splice(chosen, 1)[0]);
 }
 
 function llmComponent() {

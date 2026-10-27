@@ -15,7 +15,7 @@ export function closeMenu() {
  * Общее ядро меню. Меню рисуется поверх страницы (position: fixed), чтобы его не обрезали
  * карточки с overflow. `items`: [{ key, label, hint }]. Возвращает { open, close, isOpen }.
  */
-function createMenu({ anchor, items: source, getSelected = () => null, label, onChoose, onClose, trigger = "click" }) {
+function createMenu({ anchor, items: source, getSelected = () => null, label, title = null, onChoose, onClose, trigger = "click" }) {
   /** Пункты можно задать функцией: тогда они строятся заново при каждом открытии. */
   let items = typeof source === "function" ? [] : source;
   let selected = null;
@@ -24,7 +24,7 @@ function createMenu({ anchor, items: source, getSelected = () => null, label, on
   let watcher = null;
 
   const paintActive = () => {
-    [...menu.children].forEach((el, i) => {
+    [...menu.querySelectorAll(".menu__item")].forEach((el, i) => {
       el.classList.toggle("menu__item--active", i === active);
       if (i === active) el.scrollIntoView({ block: "nearest" });
     });
@@ -93,6 +93,7 @@ function createMenu({ anchor, items: source, getSelected = () => null, label, on
     menu = h(
       "div.menu",
       { role: "menu", "aria-label": label },
+      title && h("div.menu__title.t-caption.muted", { "aria-hidden": "true" }, title),
       items.map((it, i) =>
         h(
           "div.menu__item",
@@ -149,6 +150,13 @@ function createMenu({ anchor, items: source, getSelected = () => null, label, on
     anchor.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       open();
+    });
+    // С клавиатуры: Shift+F10 и клавиша меню (не везде они сами вызывают contextmenu).
+    anchor.addEventListener("keydown", (e) => {
+      if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+        e.preventDefault();
+        open();
+      }
     });
   } else {
     anchor.addEventListener("click", () => (menu ? close() : open()));
@@ -208,8 +216,8 @@ export function menuButton({ button, items, label, onSelect }) {
  * Контекстное меню элемента: открывается правой кнопкой или клавишей меню, щелчок остаётся
  * за элементом. `items` — массив или функция, которая строит пункты при открытии.
  */
-export function contextMenu({ anchor, items, label, onSelect }) {
-  createMenu({ anchor, items, label, onChoose: onSelect, trigger: "context" });
+export function contextMenu({ anchor, items, label, title = null, onSelect }) {
+  createMenu({ anchor, items, label, title, onChoose: onSelect, trigger: "context" });
   return anchor;
 }
 

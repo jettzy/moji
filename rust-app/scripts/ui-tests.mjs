@@ -52,6 +52,47 @@ test("скачивание: при обрыве связи видно уведо
   await until(page, () => /\d+%/.test(document.querySelector(".setup-row__progress")?.textContent ?? "") && !/Связь прервалась/.test(document.querySelector(".setup-row__progress").textContent), "возврат к ходу скачивания", 15000);
 });
 
+test("подготовка: кнопки не пересоздаются во время хода, фокус на «Остановить» держится", async (page) => {
+  await page.goto(`${base}?theme=light`, { waitUntil: "networkidle0" });
+  await page.waitForSelector(".setup-row");
+  await clickText(page, ".setup-actions .btn", "Скачать");
+  await until(page, () => [...document.querySelectorAll(".setup-actions .btn")].some((b) => b.textContent.includes("Остановить")), "кнопка «Остановить»");
+  const same = await page.evaluate(async () => {
+    const stop = () => [...document.querySelectorAll(".setup-actions .btn")].find((b) => b.textContent.includes("Остановить"));
+    const first = stop();
+    first.focus();
+    await new Promise((r) => setTimeout(r, 1500));
+    return first === stop() && document.activeElement === first;
+  });
+  check(same, "кнопка «Остановить» пересоздалась или потеряла фокус за время скачивания");
+  await page.keyboard.press("Enter");
+  await until(page, () => [...document.querySelectorAll(".setup-actions .btn")].some((b) => b.textContent.includes("Скачать")), "остановка с клавиатуры");
+});
+
+test("подготовка: другую модель Whisper можно сделать основной, порядок строк не меняется", async (page) => {
+  await page.goto(`${base}?theme=light`, { waitUntil: "networkidle0" });
+  await page.waitForSelector(".setup-row");
+  const rows = () => page.$$eval(".setup-row", (els) => els.filter((e) => e.textContent.includes("Whisper")).map((e) => [e.querySelector(".setup-row__title").textContent, e.querySelector(".check").checked]));
+  const before = (await rows()).map((r) => r[0].replace("Нужно для работы", ""));
+  const large = await page.evaluateHandle(() => [...document.querySelectorAll(".setup-row")].find((e) => e.textContent.includes("large-v3")));
+  await (await large.$(".setup-row__use")).click();
+  await until(page, () => [...document.querySelectorAll(".setup-row")].find((e) => e.textContent.includes("large-v3"))?.textContent.includes("Нужно для работы"), "large-v3 стала обязательной");
+  const after = await rows();
+  check(JSON.stringify(after.map((r) => r[0].replace("Нужно для работы", ""))) === JSON.stringify(before), `порядок изменился: ${after.map((r) => r[0])}`);
+  check(after[2][1] && !after[0][1], `отметки после выбора: ${JSON.stringify(after)}`);
+  // Сняли обязательную: подпись внизу предупреждает.
+  await page.click(".setup-row:nth-child(3) .check");
+  await until(page, () => /Отметьте распознавание/.test(document.querySelector(".setup-footer")?.textContent ?? ""), "предупреждение про снятую обязательную модель");
+});
+
+test("главная: предупреждает, что выбранная модель не скачана, и скачивает её", async (page) => {
+  await openHome(page);
+  await until(page, () => /не\sскачана/.test(document.querySelector(".model-warn")?.textContent ?? ""), "предупреждение на главной");
+  await clickText(page, ".model-warn .btn", "Скачать");
+  await until(page, () => /Скачиваю/.test(document.querySelector(".model-warn")?.textContent ?? ""), "ход скачивания в предупреждении");
+  await until(page, () => !document.querySelector(".model-warn"), "предупреждение исчезло после скачивания", 30000);
+});
+
 // ---------- запись ----------
 
 test("список: поиск по названиям фильтрует и сбрасывается", async (page) => {
@@ -124,6 +165,39 @@ test("говорящие: объединение двоих, смена гово
   await clickText(page, ".menu__item", "Новый говорящий");
   await until(page, () => document.querySelectorAll("button.speaker-tag").length === 3, "новый говорящий");
   check((await page.$eval(".seg .seg__who", (e) => e.textContent)) === "Говорящий 1", "первая реплика не у первого говорящего");
+});
+
+test("говорящие: меню реплики с клавиатуры, подсказку можно скрыть", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await page.focus(".seg:nth-child(2)");
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("F10");
+  await page.keyboard.up("Shift");
+  await until(page, () => document.querySelector(".menu__title")?.textContent.includes("Кто сказал"), "меню реплики по Shift+F10");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await until(page, () => !document.querySelector(".menu"), "выбор в меню с клавиатуры");
+  await page.click(".speakers__hint-close");
+  await until(page, () => !document.querySelector(".speakers__hint"), "подсказка скрыта");
+  await openRecord(page, "Лекция");
+  await openRecord(page, "Совещание");
+  check(!(await page.$(".speakers__hint")), "скрытая подсказка вернулась");
+});
+
+test("вопросы: после ответа видно начало ответа, а не его конец", async (page) => {
+  await page.setViewport({ width: 1180, height: 760 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await page.type(".ask__form input", "О чём запись?");
+  await page.keyboard.press("Enter");
+  await until(page, () => document.querySelectorAll(".ask__log .bubble--bot .hit").length >= 1, "ответ", 15000);
+  const offset = await page.evaluate(() => {
+    const log = document.querySelector(".ask__log");
+    const q = [...log.querySelectorAll(".bubble--user")].at(-1);
+    return Math.round(q.getBoundingClientRect().top - log.getBoundingClientRect().top);
+  });
+  check(offset >= 0 && offset < 40, `вопрос не наверху ленты: ${offset}`);
 });
 
 test("говорящие: определить заново с известным числом людей", async (page) => {

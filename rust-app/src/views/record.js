@@ -72,6 +72,38 @@ function titleBlock(meta) {
   return row;
 }
 
+/**
+ * Подсказка, что говорящих разметила программа. Нужна, пока пользователь не освоился, а в окне
+ * 1180×760 съедает место у текста, поэтому её можно скрыть (запоминается в этом браузере).
+ */
+const HINT_KEY = "speakers-hint-hidden";
+function hintHidden() {
+  try {
+    return localStorage.getItem(HINT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function speakersHint() {
+  const el = h("p.speakers__hint.t-subtitle.muted", null, T.record.speakersHint,
+    h("button.btn.btn--icon.btn--tiny.speakers__hint-close", {
+      type: "button",
+      "aria-label": T.record.speakersHintClose,
+      title: T.record.speakersHintClose,
+      onclick: () => {
+        try {
+          localStorage.setItem(HINT_KEY, "1");
+        } catch {
+          // Без хранилища подсказка просто вернётся при следующем открытии.
+        }
+        el.remove();
+      },
+    }, icon("x", 16)),
+  );
+  return el;
+}
+
 function header(meta, extra) {
   const chips = [
     h("span.chip", null, formatDate(meta.created_at)),
@@ -156,16 +188,25 @@ function askPanel(meta, player) {
       h("p", null, T.ask.empty),
     );
 
-  function paint() {
+  /**
+   * `toAnswer`: после нового ответа ленту ставим так, чтобы сверху был вопрос и начало ответа.
+   * Прокрутка в самый низ показывала бы конец длинного ответа, а начало приходилось бы искать.
+   */
+  function paint({ toAnswer = false } = {}) {
     clear(log);
     const messages = get().chats[meta.id] ?? [];
     clearBtn.hidden = !messages.length || busy;
     if (!messages.length && !busy) log.append(empty());
     else log.append(...messages.map(bubble));
     if (busy) log.append(statusBubble());
-    log.scrollTop = log.scrollHeight;
+    const scroll = () => {
+      const question = toAnswer ? [...log.querySelectorAll(".bubble--user")].at(-1) : null;
+      if (question) log.scrollTop += question.getBoundingClientRect().top - log.getBoundingClientRect().top - 8;
+      else log.scrollTop = log.scrollHeight;
+    };
+    scroll();
     // Высота пузыря ожидания устанавливается после раскладки: докручиваем ещё раз.
-    requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
+    requestAnimationFrame(scroll);
   }
 
   /** Номер текущего вопроса: ответ на остановленный вопрос отбрасывается. */
@@ -233,7 +274,7 @@ function askPanel(meta, player) {
     send.disabled = false;
     const now = get().chats;
     set({ chats: { ...now, [meta.id]: [...(now[meta.id] ?? []), reply] } });
-    paint();
+    paint({ toAnswer: true });
     actions.saveChat(meta.id);
   }
 
@@ -364,9 +405,10 @@ export function mountRecord(root) {
       contextMenu({
         anchor: row,
         label: T.record.assignMenu,
+        title: T.record.assignTitle,
         items: () => [
-          ...speakerIds.filter((o) => o !== seg.speaker).map((o) => ({ key: String(o), label: speakerName(o, names), hint: T.record.assignHint })),
-          { key: "new", label: T.record.assignNew, hint: T.record.assignHint },
+          ...speakerIds.filter((o) => o !== seg.speaker).map((o) => ({ key: String(o), label: speakerName(o, names) })),
+          { key: "new", label: T.record.assignNew },
         ],
         onSelect: (key) => actions.editSpeakers(meta.id, {
           kind: "assign",
@@ -429,7 +471,7 @@ export function mountRecord(root) {
           h("div.text-head", null,
             h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
             speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag), redetectBtn) : null,
-            speakerIds.length ? h("p.speakers__hint.t-subtitle.muted", null, T.record.speakersHint) : null,
+            speakerIds.length && !hintHidden() ? speakersHint() : null,
           ),
           transcriptEl,
           toTop,

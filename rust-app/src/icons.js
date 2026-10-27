@@ -16,6 +16,7 @@ import file from "./lucide/file.svg?raw";
 import gear from "./lucide/settings.svg?raw";
 import magnifyingGlass from "./lucide/search.svg?raw";
 import microchip from "./lucide/cpu.svg?raw";
+import minus from "./lucide/minus.svg?raw";
 import musicalNote from "./lucide/music.svg?raw";
 import pause from "./lucide/pause.svg?raw";
 import person from "./lucide/user.svg?raw";
@@ -24,6 +25,7 @@ import pencil from "./lucide/pencil.svg?raw";
 import plus from "./lucide/plus.svg?raw";
 import scissors from "./lucide/scissors.svg?raw";
 import sparkles from "./lucide/sparkles.svg?raw";
+import square from "./lucide/square.svg?raw";
 import x from "./lucide/x.svg?raw";
 
 const ICONS = {
@@ -44,6 +46,7 @@ const ICONS = {
   gear,
   "magnifying-glass": magnifyingGlass,
   microchip,
+  minus,
   "musical-note": musicalNote,
   pause,
   person,
@@ -52,6 +55,7 @@ const ICONS = {
   plus,
   scissors,
   sparkles,
+  square,
   x,
 };
 

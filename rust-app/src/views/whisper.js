@@ -21,14 +21,33 @@ function progressText(p) {
   return T.setup.progress(formatBytes(p.done), formatBytes(p.total), percent);
 }
 
+const RING_LEN = 2 * Math.PI * 9;
+
+/** Кольцо хода скачивания без текста. При наведении превращается в крестик отмены. */
+function makeRing(p, label) {
+  const btn = h("button.btn.btn--icon.model__ring", { type: "button", "aria-label": label, title: label, onclick: actions.setupCancel });
+  btn.innerHTML = `<svg class="model__ring-svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+    <circle class="model__ring-track" cx="12" cy="12" r="9"/><circle class="model__ring-fill" cx="12" cy="12" r="9"/></svg>`;
+  btn.append(icon("x", 16));
+  setRing(btn, p);
+  return btn;
+}
+
+function setRing(btn, p) {
+  const fill = btn.querySelector(".model__ring-fill");
+  const share = p?.total ? Math.min(1, p.done / p.total) : 0.25;
+  fill.style.strokeDasharray = `${RING_LEN * share} ${RING_LEN}`;
+  btn.classList.toggle("model__ring--wait", !p?.total);
+}
+
 /**
  * Блок выбора модели. `onChoose(name)` сохраняет выбор в настройках.
  * Возвращает { el, update }: update перерисовывает блок по состоянию скачивания.
  */
 export function createWhisperModels({ onChoose }) {
   const el = h("div.models", { role: "radiogroup", "aria-label": T.settings.whisper.label });
-  /** Отмеченные для скачивания. Выбранная, но не скачанная модель отмечается сама. */
-  const marked = new Set();
+  /** Кнопка «Скачать всё»: лежит вне списка, в шапке блока настроек (справа вверху). */
+  const action = h("div.models__action");
   let lastSignature = "";
   /** Полоса и подпись хода каждой модели: их обновляем на месте. */
   const live = new Map();
@@ -46,12 +65,6 @@ export function createWhisperModels({ onChoose }) {
     const progress = get().setupProgress ?? {};
     // Пока статус не пришёл, не показываем ни «скачана», ни размер, только выбор.
     const known = comps.size > 0;
-    for (const name of NAMES) {
-      const id = idOf(name);
-      const c = comps.get(id);
-      if (c && c.installed) marked.delete(id);
-      if (name === chosen && c && !c.installed && !installing && !progress[id]) marked.add(id);
-    }
 
     // Ход скачивания приходит много раз в секунду. Если состав блока не изменился, обновляем
     // только полосы и подписи: пересозданная кнопка теряла бы щелчок и фокус.
@@ -59,13 +72,12 @@ export function createWhisperModels({ onChoose }) {
       chosen,
       installing,
       [...comps.values()].map((c) => [c.id, c.installed, c.size]),
-      [...marked].sort(),
       NAMES.map((name) => progress[idOf(name)]?.state ?? null),
     ]);
     if (signature === lastSignature) {
-      for (const [id, { fill, line }] of live) {
+      for (const [id, { ring, line }] of live) {
         const p = progress[id];
-        if (fill && p?.total) fill.style.width = `${Math.min(100, (p.done / p.total) * 100)}%`;
+        if (ring) setRing(ring, p);
         if (line) {
           line.textContent = progressText(p);
           line.hidden = !line.textContent;
@@ -89,28 +101,23 @@ export function createWhisperModels({ onChoose }) {
         ? null
         : c?.installed
           ? h("span.chip.chip--green", null, icon("check", 16), t.installed)
-          : h("label.model__mark", { title: t.markHint },
-              h("input.check", {
-                type: "checkbox",
-                checked: marked.has(id) || active,
+          : active
+            ? makeRing(p, t.cancel(title))
+            : h("button.btn.btn--icon.model__dl", {
+                type: "button",
                 disabled: installing,
                 "aria-label": t.mark(title),
-                "data-focus-key": `mark-${name}`,
-                onchange: (e) => {
-                  if (e.target.checked) marked.add(id);
-                  else marked.delete(id);
-                  render();
-                },
-              }),
-              h("span.t-subtitle.muted", null, formatBytes(c?.size ?? 0)),
-            );
+                title: `${t.mark(title)} · ${formatBytes(c?.size ?? 0)}`,
+                "data-focus-key": `dl-${name}`,
+                onclick: () => actions.setupInstall([id]),
+              }, icon("download", 20));
 
       const text = progressText(p);
-      const fill = active ? h("div.progress__bar", { style: p.total ? `width: ${Math.min(100, (p.done / p.total) * 100)}%` : "" }) : null;
+      const ring = active ? status : null;
       const line = c && !c.installed
         ? h("div.t-subtitle.model__line" + (p?.state === "error" ? ".model__line--error" : ""), { role: "status", hidden: !text }, text)
         : null;
-      live.set(id, { fill, line });
+      live.set(id, { ring, line });
       return h("div.model" + (selected ? ".model--selected" : "") + (active ? ".model--active" : ""), null,
         h("button.model__pick", {
           type: "button",
@@ -119,7 +126,6 @@ export function createWhisperModels({ onChoose }) {
           "data-focus-key": `pick-${name}`,
           onclick: () => {
             if (selected) return;
-            if (c && !c.installed) marked.add(id);
             onChoose(name);
           },
         },
@@ -130,30 +136,28 @@ export function createWhisperModels({ onChoose }) {
           ),
         ),
         status,
-        fill ? h("div.progress.model__progress", null, fill) : null,
         line,
       );
     });
 
     const chosenComp = comps.get(idOf(chosen));
     const missing = known && chosenComp && !chosenComp.installed;
-    const picked = [...marked].filter((id) => comps.get(id) && !comps.get(id).installed);
-    const bytes = picked.reduce((n, id) => n + (comps.get(id)?.size ?? 0), 0);
+    const absent = NAMES.map(idOf).filter((id) => comps.get(id) && !comps.get(id).installed);
+    const bytes = absent.reduce((n, id) => n + (comps.get(id)?.size ?? 0), 0);
 
     const footer = [];
     if (missing && !installing) footer.push(h("p.models__warn.t-subtitle", null, icon("exclamation", 16), t.chosenMissing));
-    if (installing) {
-      footer.push(h("button.btn", { type: "button", onclick: actions.setupCancel }, T.setup.stop));
-    } else if (picked.length) {
-      footer.push(h("button.btn.btn--primary", { type: "button", "data-focus-key": "download", onclick: () => actions.setupInstall(picked) },
-        icon("download", 18), t.download(picked.length, formatBytes(bytes))));
+    clear(action);
+    if (!installing && absent.length) {
+      action.append(h("button.btn", { type: "button", title: t.downloadAllHint(formatBytes(bytes)), onclick: () => actions.setupInstall(absent) },
+        icon("download", 18), t.downloadAll));
     }
 
-    clear(el).append(...rows, footer.length ? h("div.models__footer", null, footer) : null);
+    clear(el).append(...rows, ...(footer.length ? [h("div.models__footer", null, footer)] : []));
     if (focused) el.querySelector(`[data-focus-key="${focused}"]`)?.focus();
   }
 
   render();
   if (!get().setup) actions.setupRefresh();
-  return { el, update: render };
+  return { el, action, update: render };
 }

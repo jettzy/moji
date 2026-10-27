@@ -42,7 +42,7 @@ ffmpeg лежит отдельным файлом `ffmpeg.exe` рядом с п�
   `rust-app/src/fonts/OFL.txt`. Источник: https://github.com/google/fonts/tree/main/ofl/ptsanscaption
 - Иконки интерфейса — Lucide (https://lucide.dev, пакет lucide-static 1.61.0): лицензия ISC,
   © Lucide Icons and Contributors; часть иконок (arrow-up, check, chevron-down, chevron-left,
-  chevron-up, download, message-circle, music, plus, search, trash-2, x) происходит из проекта Feather, лицензия MIT,
+  chevron-up, download, message-circle, minus, music, plus, search, square, trash-2, x) происходит из проекта Feather, лицензия MIT,
   © Cole Bemis. Оба текста лицензий лежат в `rust-app/src/lucide/LICENSE`. Файлы SVG скопированы
   в `rust-app/src/lucide/` без изменений.
 - Звуки мурлыканья (`rust-app/src/sounds/`) — «Cat Purr & Meow», автор Kerzoven, лицензия CC0 1.0,

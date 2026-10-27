@@ -128,6 +128,20 @@ export async function pickSavePath(defaultName, filters) {
 }
 
 /**
+ * Окно приложения для своей шапки (PLAN O4.7): системной рамки нет (`decorations: false`).
+ * В браузере (заглушка) окна нет, кнопки ничего не делают.
+ */
+const appWindow = () => (inTauri ? tauri.window.getCurrentWindow() : null);
+export const windowControls = {
+  minimize: () => appWindow()?.minimize(),
+  toggleMaximize: () => appWindow()?.toggleMaximize(),
+  close: () => appWindow()?.close(),
+  isMaximized: async () => (inTauri ? appWindow().isMaximized() : false),
+  /** Вызывает `handler` при изменении размера окна. Возвращает отписку. */
+  onResized: async (handler) => (inTauri ? appWindow().onResized(handler) : () => {}),
+};
+
+/**
  * Адрес звука записи для <audio>: в Tauri — asset://, в браузере (заглушка) звука нет.
  */
 export async function audioUrl(id) {

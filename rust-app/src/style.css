@@ -68,6 +68,16 @@ body {
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 
+/* Полосы прокрутки (PLAN O4.6): тонкие, полупрозрачные, без стрелок, на прозрачной дорожке, как в Windows 11.
+   Бегунок толще и плотнее при наведении. Цвет — полупрозрачный --primary, поэтому подходит к обеим темам.
+   Стандартные scrollbar-width и scrollbar-color не задаём: при них Chromium отключает эти правила. */
+::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--r-pill); background: var(--primary-30) padding-box; }
+::-webkit-scrollbar-thumb:hover { border-width: 1px; background-color: var(--primary-50); }
+::-webkit-scrollbar-thumb:active { background-color: var(--primary-60); }
+
 /* Типографика из TYPOGRAPHY.md */
 .t-title-32 { font-size: var(--ui-title-32-font-size); line-height: var(--ui-title-32-line-height); font-weight: var(--ui-title-32-font-weight); letter-spacing: var(--ui-title-32-letter-spacing); }
 .t-title-24 { font-size: var(--ui-title-24-font-size); line-height: var(--ui-title-24-line-height); font-weight: var(--ui-title-24-font-weight); letter-spacing: var(--ui-title-24-letter-spacing); }
@@ -88,7 +98,17 @@ h1, h2, h3, p { margin: 0; }
 
 /* ---------- Каркас ---------- */
 
-.shell { display: grid; grid-template-columns: 300px minmax(0, 1fr); height: 100%; }
+/* Окно: своя шапка сверху (системной рамки нет), под ней колонка записей и главная область. */
+#app { display: flex; flex-direction: column; }
+.shell { display: grid; grid-template-columns: 300px minmax(0, 1fr); flex: 1; min-height: 0; }
+
+/* Шапка окна (PLAN O4.7): цвет следует теме, «Закрыть» при наведении красная, как в Windows. */
+.titlebar { flex: none; display: flex; align-items: center; justify-content: space-between; height: 32px; padding-left: var(--ui-space-16); background: var(--card); border-bottom: 1px solid var(--primary-8); user-select: none; -webkit-user-select: none; }
+.titlebar__title { color: var(--primary-60); }
+.titlebar__controls { display: flex; height: 100%; }
+.titlebar__btn { width: 46px; height: 100%; display: grid; place-items: center; border: 0; padding: 0; background: transparent; color: var(--primary-70); cursor: default; transition: background-color var(--t-fast), color var(--t-fast); }
+.titlebar__btn:hover { background: var(--btn-hover); color: var(--primary); }
+.titlebar__btn--close:hover { background: var(--accent-red); color: var(--white); }
 
 .sidebar {
   display: flex; flex-direction: column; min-height: 0;
@@ -426,11 +446,21 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
 .model__pick[aria-checked="true"] .model__radio { border: 6px solid var(--accent-fill); }
 .model__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .model__title { display: flex; align-items: center; gap: var(--ui-space-8); flex-wrap: wrap; font-weight: 600; }
-.model__mark { display: flex; align-items: center; gap: var(--ui-space-8); cursor: pointer; white-space: nowrap; }
-.model__mark .check { margin: 0; }
+.model__dl, .model__ring { position: relative; flex: none; }
+.model__ring .icon { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; transition: opacity var(--t-fast); }
+.model__ring:hover .icon, .model__ring:focus-visible .icon { opacity: 1; }
+.model__ring-svg { transform: rotate(-90deg); transition: opacity var(--t-fast); }
+.model__ring:hover .model__ring-svg, .model__ring:focus-visible .model__ring-svg { opacity: .25; }
+.model__ring-track, .model__ring-fill { fill: none; stroke-width: 2.5; }
+.model__ring-track { stroke: var(--primary-8); }
+.model__ring-fill { stroke: var(--accent-fill); stroke-linecap: round; transition: stroke-dasharray var(--t-base); }
+.model__ring--wait .model__ring-svg { animation: model-spin 1.2s linear infinite; }
+@keyframes model-spin { to { transform: rotate(270deg); } }
 .model__progress, .model__line { grid-column: 1 / -1; }
 .model__line { color: var(--primary-70); }
 .model__line--error { color: var(--accent-red); }
+.models__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ui-space-16); }
+.models__action { flex: none; }
 .models__footer { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-12); flex-wrap: wrap; margin-top: var(--ui-space-6); }
 .models__footer .btn:only-child, .models__footer .btn:last-child { margin-left: auto; }
 .models__warn { display: flex; align-items: center; gap: var(--ui-space-6); color: var(--primary-90); }
@@ -484,7 +514,11 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
   .text-head--stuck .speakers__hint { display: none; }
   .text-head { position: sticky; top: calc(var(--page-pt) + var(--player-h, 0px)); z-index: 5; padding: var(--ui-space-8) 0; background: var(--background); }
   .to-top { position: fixed; right: var(--ui-space-24); bottom: max(calc(var(--ui-space-24) + 60px), var(--ask-h, 0px)); z-index: 35; }
-  .page--wide { height: auto; }
+  .to-current { position: fixed; bottom: max(var(--ui-space-24), var(--ask-h, 0px)); z-index: 35; }
+  /* Страница не ниже окна, а панель вопросов прижата к низу: при коротком тексте она не висит посреди экрана. */
+  .page--wide { height: auto; min-height: 100%; }
+  .page--wide .ask-popup { margin-top: auto; }
+  .page--wide:has(.ask-popup--open) { padding-bottom: 0; }
   .page--wide .split { grid-template-rows: none; }
   .page--wide .transcript { overflow: visible; }
   /* Кнопка «Вопросы» делит экран на две части (не окно): сверху расшифровка, снизу вопросы (половина высоты, вплотную к низу).
@@ -494,7 +528,6 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
   .page--wide .ask-popup--open { display: flex; }
   .page--wide .ask-popup--min { height: auto; }
   /* Это часть экрана, а не окно: на всю ширину области, без тени и скруглений. */
-  .to-current { position: fixed; bottom: max(var(--ui-space-24), var(--ask-h, 0px)); z-index: 35; }
   .ask-popup .ask { height: 100%; padding: var(--ui-space-12) var(--page-px) var(--ui-space-16); border-radius: 0; background: transparent; }
   .ask-popup { overflow: hidden; }
   .ask-popup--dragging, .ask-popup--dragging * { user-select: none; cursor: row-resize; }

@@ -16,15 +16,37 @@ import { mountHome } from "./views/home.js";
 import { mountRecord } from "./views/record.js";
 import { mountSettings } from "./views/settings.js";
 import { mountSetup } from "./views/setup.js";
+import { createTitlebar } from "./views/titlebar.js";
 
 initTheme();
 
 const sidebar = h("nav.sidebar", { "aria-label": T.nav.records });
 const main = h("main.main");
 const noticeSlot = h("div");
-document.getElementById("app").append(h("div.shell", null, sidebar, main), noticeSlot);
+document.getElementById("app").append(createTitlebar(), h("div.shell", null, sidebar, main), noticeSlot);
 
-const MOUNT = { home: mountHome, record: mountRecord, settings: mountSettings, setup: mountSetup };
+/**
+ * Правая кнопка мыши только там, где она нужна (PLAN O4.8). Системное меню окна («Обновить», «Печать»,
+ * «Проверить код») не открывается на пустом месте. Остаются поля ввода (вырезать, вставить), выделенный
+ * текст (копировать) и свои меню приложения: они отменяют событие сами, раньше этого обработчика.
+ */
+function allowNativeMenu(target, selection) {
+  if (target?.closest?.("input, textarea, [contenteditable=''], [contenteditable='true']")) return true;
+  return Boolean(selection && !selection.isCollapsed && selection.toString().trim());
+}
+document.addEventListener("contextmenu", (e) => {
+  if (!e.defaultPrevented && !allowNativeMenu(e.target, window.getSelection())) e.preventDefault();
+});
+// Те же действия окна с клавиатуры (F5, Ctrl+R — обновить, Ctrl+P — печать) в собранном приложении
+// тоже не нужны: обновление сбрасывает открытую запись и ответ, который готовится. При разработке оставляем.
+if (!import.meta.env.DEV) {
+  document.addEventListener("keydown", (e) => {
+    const key = e.key.toLowerCase();
+    if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && (key === "r" || key === "p"))) e.preventDefault();
+  });
+}
+
+const MOUNT ={ home: mountHome, record: mountRecord, settings: mountSettings, setup: mountSetup };
 let mounted = null;
 
 function mountMain() {

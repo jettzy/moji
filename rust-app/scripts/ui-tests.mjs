@@ -163,6 +163,8 @@ test("запись: в узком окне плеер остаётся на ви
   check(gap.over >= -1, `шапка текста наложилась на плеер: ${gap.over}`);
   await page.click(".player__play");
   check(await page.$eval(".player__play", (b) => b.getAttribute("aria-label")) === "Пауза", "пауза из прилипшего плеера не сработала");
+  // Во время игры текст сам едет к звучащей фразе (O1.5) и сбивал бы замер ниже: останавливаем.
+  await page.click(".player__play");
   // Сворачивание подсказки укорачивает страницу: прокрутка не должна дёргаться туда-обратно у порога.
   const shaky = await page.evaluate(async () => {
     let box = document.querySelector(".player").parentElement;
@@ -301,6 +303,26 @@ test("запись: в узком окне вопросы делят экран,
   check(!(await shown(".ask-fab")) && (await shown(".ask-popup")), "в широком окне панель должна стоять колонкой без кнопки");
   const wideInput = await rect(".ask__form input");
   check(wideInput.bottom <= 760, "в широком окне поле вопроса вне видимой области");
+});
+
+test("запись: при коротком тексте панель вопросов в узком окне стоит у нижнего края окна", async (page) => {
+  // Окно выше всей записи: раньше панель вставала сразу под текстом, а ниже оставалась пустота.
+  await page.setViewport({ width: 900, height: 2000 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const edge = () => page.evaluate(() => {
+    const main = document.querySelector(".main").getBoundingClientRect();
+    return { panel: document.querySelector(".ask-popup").getBoundingClientRect().bottom, main: main.bottom };
+  });
+  await page.click(".ask-fab");
+  await until(page, () => document.querySelector(".ask-popup--open"), "панель вопросов открылась");
+  await sleep(300);
+  let r = await edge();
+  check(Math.abs(r.panel - r.main) <= 1, `открытая панель не у нижнего края: ${r.panel} при крае ${r.main}`);
+  await page.click(".ask__tools .ask__popup-only");
+  await until(page, () => document.querySelector(".ask-popup--min"), "панель свернулась");
+  r = await edge();
+  check(Math.abs(r.panel - r.main) <= 1, `свёрнутая панель не у нижнего края: ${r.panel} при крае ${r.main}`);
 });
 
 test("запись: выделенный текст — кнопка «Спросить об этом» кладёт цитату в вопрос", async (page) => {
@@ -556,6 +578,56 @@ test("настройки: «Устройство» отмечает выбор, 
   check(await page.evaluate((b) => b.isConnected && document.activeElement === b && b.getAttribute("aria-pressed") === "true", theme), "кнопка темы пересоздана или потеряла фокус");
 });
 
+test("окно: своя шапка с кнопками, приложение помещается под ней (O4.7)", async (page) => {
+  await openHome(page);
+  const labels = await page.$$eval(".titlebar__btn", (els) => els.map((e) => e.getAttribute("aria-label")));
+  check(JSON.stringify(labels) === JSON.stringify(["Свернуть", "Развернуть", "Закрыть"]), `кнопки шапки: ${labels}`);
+  check(await page.$eval(".titlebar", (e) => e.hasAttribute("data-tauri-drag-region")), "шапка не перетаскивает окно");
+  const fit = await page.evaluate(() => ({ bar: document.querySelector(".titlebar").getBoundingClientRect().height, shell: document.querySelector(".shell").getBoundingClientRect().bottom, h: innerHeight, scroll: document.scrollingElement.scrollHeight }));
+  check(fit.bar === 32 && Math.round(fit.shell) === fit.h && fit.scroll <= fit.h, `раскладка под шапкой: ${JSON.stringify(fit)}`);
+  // В браузере окна нет: кнопки ничего не делают и не ломают страницу.
+  for (const b of await page.$$(".titlebar__btn")) await b.click();
+  check(await page.$(".drop"), "после кнопок шапки страница пропала");
+});
+
+test("правая кнопка: системного меню нет на пустом месте, в поле ввода и на выделении есть (O4.8)", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const prevented = (selector) => page.$eval(selector, (el) => {
+    const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    el.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  check(await prevented(".main"), "на пустом месте открывается системное меню");
+  check(await prevented(".titlebar"), "на шапке окна открывается системное меню");
+  check(!(await prevented(".ask__form input")), "в поле ввода нет меню «Вставить»");
+  await page.evaluate(() => getSelection().selectAllChildren(document.querySelector(".record-title")));
+  check(!(await prevented(".record-title")), "на выделенном тексте нет меню «Копировать»");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  // Своё меню реплики по-прежнему открывается.
+  await (await page.$(".seg")).click({ button: "right" });
+  await until(page, () => document.querySelector(".menu__title")?.textContent.includes("Кто сказал"), "меню реплики");
+});
+
+test("полосы прокрутки: тонкие, без стрелок (O4.6)", async (page) => {
+  // Безголовый Chrome прячет полосы прокрутки, поэтому ширину не измерить: проверяем, что правила на месте
+  // и что стандартные scrollbar-width и scrollbar-color их не отключают.
+  await openHome(page);
+  const rules = await page.evaluate(() => {
+    const all = [...document.styleSheets].flatMap((s) => [...s.cssRules]);
+    const sel = (text) => all.find((r) => r.selectorText === text);
+    return {
+      bar: sel("::-webkit-scrollbar")?.style.width,
+      button: sel("::-webkit-scrollbar-button")?.style.display,
+      standard: [".main", ".sidebar__list"].some((s) => {
+        const css = getComputedStyle(document.querySelector(s));
+        return css.scrollbarWidth !== "auto" || css.scrollbarColor !== "auto";
+      }),
+    };
+  });
+  check(rules.bar === "10px" && rules.button === "none" && !rules.standard, `правила полос прокрутки: ${JSON.stringify(rules)}`);
+});
+
 test("запись: поиск по тексту подсвечивает, считает, переходит и очищается", async (page) => {
   await openHome(page);
   await openRecord(page, "Совещание");
@@ -684,27 +756,23 @@ test("настройки: список выбирается с клавиату�
   await until(page, () => document.querySelector(".settings .dropdown__text")?.textContent === "Английский", "выбранный язык в списке");
 });
 
-test("настройки: несколько моделей Whisper отмечаются и скачиваются прямо в настройках", async (page) => {
+test("настройки: модели Whisper скачиваются кнопкой в строке или все сразу", async (page) => {
   await openSettings(page);
   await until(page, () => document.querySelectorAll(".model").length === 3, "три модели в списке");
-  // Выбранная small не скачана: она отмечена сама, и есть предупреждение.
   await until(page, () => /не скачана/.test(document.querySelector(".models__warn")?.textContent ?? ""), "предупреждение про нескачанную модель");
-  const marked = () => page.$$eval(".model .check", (els) => els.map((e) => e.checked));
-  check(JSON.stringify(await marked()) === "[true,false,false]", `отмечено: ${await marked()}`);
-  // Отмечаем вторую модель: кнопка показывает число и общий размер.
-  await page.click('.model .check[aria-label="Скачать модель Large v3"]');
-  await until(page, () => /Скачать 2\sмодели/.test(document.querySelector(".models__footer .btn--primary")?.textContent ?? ""), "кнопка «Скачать 2 модели»");
-  // Выбор другой модели сохраняется и отмечает её для скачивания.
-  await page.click('.model__pick[aria-checked="false"]');
-  await until(page, () => document.querySelector(".saved--show") !== null, "отметка «Сохранено»");
-  await until(page, () => /Скачать 3\sмодели/.test(document.querySelector(".models__footer .btn--primary")?.textContent ?? ""), "выбранная модель добавилась к скачиванию");
-  // Снимаем одну отметку и скачиваем две.
-  await page.click('.model .check[aria-label="Скачать модель Large v3"]');
-  await clickText(page, ".models__footer .btn", "Скачать");
-  await until(page, () => document.querySelector(".model--active .progress") !== null, "ход скачивания в строке модели", 8000);
-  await until(page, () => document.querySelectorAll(".model .chip--green").length === 2, "две модели скачаны", 40000);
-  await until(page, () => !document.querySelector(".models__warn"), "предупреждение исчезло");
-  check((await count(page, '.model .check')) === 1, "у скачанных моделей не должно быть отметки");
+  check((await count(page, ".model .check")) === 0, "чекбоксов быть не должно");
+  check((await count(page, ".model .model__dl")) === 3, "у каждой нескачанной модели кнопка скачивания");
+  await until(page, () => /Скачать всё/.test(document.querySelector(".models__action .btn")?.textContent ?? ""), "кнопка «Скачать всё»");
+  // Одна модель: кнопка в строке, во время скачивания вместо неё кольцо с отменой.
+  await page.click('.model__dl[aria-label="Скачать модель Large v3"]');
+  await until(page, () => document.querySelector(".model--active .model__ring") !== null, "кольцо хода скачивания в строке", 8000);
+  check(!/null/.test(await page.$eval(".models", (e) => e.textContent)), "в блоке моделей лишний текст null");
+  await until(page, () => document.querySelectorAll(".model .chip--green").length === 1, "модель скачана", 40000);
+  // Остальные скачиваются одной кнопкой.
+  await clickText(page, ".models__action .btn", "Скачать всё");
+  await until(page, () => document.querySelectorAll(".model .chip--green").length === 3, "все модели скачаны", 40000);
+  await until(page, () => !document.querySelector(".models__warn") && !document.querySelector(".models__action .btn"), "кнопка «Скачать всё» исчезла");
+  check((await count(page, ".model .model__dl")) === 0, "у скачанных моделей нет кнопки скачивания");
 });
 
 test("подготовка: модели Whisper предлагаются по отдельности, отмечена только выбранная", async (page) => {
@@ -732,7 +800,9 @@ const app = await startApp();
 base = app.base;
 let failed = 0;
 
-for (const t of tests) {
+// UI_ONLY=часть_названия прогоняет только подходящие сценарии (для отладки одного).
+const only = process.env.UI_ONLY;
+for (const t of tests.filter((x) => !only || x.name.includes(only))) {
   const context = await app.browser.createBrowserContext();
   const page = await context.newPage();
   await page.setViewport({ width: 1400, height: 900 });

@@ -138,6 +138,10 @@ h1, h2, h3, p { margin: 0; }
 .to-top { position: absolute; right: var(--ui-space-16); bottom: var(--ui-space-16); width: 44px; height: 44px; border-radius: 50%; background: var(--popover); color: var(--primary); box-shadow: var(--shadow-pop); z-index: 6; }
 .to-top:hover { background: var(--popover); filter: brightness(.96); }
 .to-top[hidden] { display: none; }
+/* «К текущему месту»: по центру под текстом, пока пользователь читает другое место. */
+.to-current { position: absolute; left: 0; right: 0; bottom: var(--ui-space-16); width: max-content; margin-inline: auto; border-radius: var(--r-pill); background: var(--popover); color: var(--primary); box-shadow: var(--shadow-pop); z-index: 6; }
+.to-current:hover { background: var(--popover); filter: brightness(.96); }
+.to-current[hidden] { display: none; }
 .ask-selection { position: fixed; z-index: 45; box-shadow: var(--shadow-pop); }
 .ask-selection[hidden] { display: none; }
 .seg__text { user-select: text; }
@@ -158,7 +162,11 @@ h1, h2, h3, p { margin: 0; }
 }
 .btn:hover { background: var(--btn-hover); }
 .btn:active { transform: scale(.98); }
-.btn[disabled] { opacity: .45; pointer-events: none; }
+/* Не pointer-events: none — иначе у неактивной кнопки не видно подсказки (title), почему она недоступна.
+   Щелчок по disabled браузер и так не передаёт; наведение и нажатие кнопку не меняют. */
+.btn[disabled] { opacity: .45; cursor: default; }
+.btn[disabled]:hover { background: var(--btn); filter: none; }
+.btn[disabled]:active { transform: none; }
 .btn--primary { background: var(--accent-fill); color: var(--on-accent); }
 .btn--primary:hover { background: var(--accent-fill); filter: brightness(1.1); }
 .btn--danger { color: var(--accent-red); background: var(--accent-red-background); }
@@ -167,6 +175,9 @@ h1, h2, h3, p { margin: 0; }
 .btn--small { height: var(--h-md); padding: 0 var(--ui-space-12); }
 .btn--icon { width: var(--h-md); height: var(--h-md); padding: 0; background: transparent; color: var(--primary-70); }
 .btn--icon:hover { background: var(--btn); }
+.btn--primary[disabled]:hover { background: var(--accent-fill); }
+.btn--danger[disabled]:hover { background: var(--accent-red-background); }
+.btn--icon[disabled]:hover { background: transparent; }
 .btn--tiny { width: var(--h-sm); height: var(--h-sm); }
 .btn--send { width: var(--h-lg); height: var(--h-lg); padding: 0; flex: none; }
 
@@ -311,6 +322,8 @@ h1, h2, h3, p { margin: 0; }
 .player__play { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent-fill); color: var(--on-accent); transition: transform .1s; }
 .player__play svg { fill: currentColor; }
 .player__play:active { transform: scale(.94); }
+.player__play:disabled { opacity: .45; cursor: default; transform: none; }
+.player--failed .range { cursor: default; opacity: .45; }
 .player__speed { min-width: 0; width: 88px; height: var(--h-md); padding: 0 var(--ui-space-8) 0 var(--ui-space-12); flex: none; }
 .player__time { font-variant-numeric: tabular-nums; color: var(--primary-60); min-width: 40px; }
 
@@ -481,6 +494,7 @@ button.speaker-tag { border: 0; cursor: pointer; font-family: inherit; }
   .page--wide .ask-popup--open { display: flex; }
   .page--wide .ask-popup--min { height: auto; }
   /* Это часть экрана, а не окно: на всю ширину области, без тени и скруглений. */
+  .to-current { position: fixed; bottom: max(var(--ui-space-24), var(--ask-h, 0px)); z-index: 35; }
   .ask-popup .ask { height: 100%; padding: var(--ui-space-12) var(--page-px) var(--ui-space-16); border-radius: 0; background: transparent; }
   .ask-popup { overflow: hidden; }
   .ask-popup--dragging, .ask-popup--dragging * { user-select: none; cursor: row-resize; }

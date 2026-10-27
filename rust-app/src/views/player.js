@@ -18,8 +18,10 @@ function savedRate() {
   }
 }
 
-export function createPlayer({ durationMs, onTime }) {
+/** `onError(message)` — звук записи не открылся. */
+export function createPlayer({ durationMs, onTime, onError }) {
   let audio = null;
+  let failed = false;
   let playing = false;
   let position = 0;
   let last = 0;
@@ -34,6 +36,7 @@ export function createPlayer({ durationMs, onTime }) {
   const button = h("button.player__play", { type: "button", onclick: toggle, "aria-label": T.record.play }, playIcon);
   const range = h("div.range", { onpointerdown: onPointer, role: "slider", tabIndex: 0, "aria-label": T.record.position, "aria-valuemin": 0, "aria-valuemax": Math.round(durationMs / 1000) }, h("div.range__track", null, fill), thumb);
   range.addEventListener("keydown", (e) => {
+    if (failed) return;
     if (e.key === "ArrowLeft") seek(position - 5000);
     if (e.key === "ArrowRight") seek(position + 5000);
   });
@@ -76,20 +79,45 @@ export function createPlayer({ durationMs, onTime }) {
     if (playing) raf = requestAnimationFrame(frame);
   }
 
-  function play() {
-    if (position >= durationMs) position = 0;
+  /** Ход по кадрам; `<audio>` при этом уже играет или играть некому (заглушка). */
+  function start() {
     playing = true;
     last = performance.now();
-    audio?.play().catch(() => pause());
     setIcon();
+    cancelAnimationFrame(raf);
     raf = requestAnimationFrame(frame);
   }
 
-  function pause() {
+  function stop() {
     playing = false;
-    audio?.pause();
     cancelAnimationFrame(raf);
     setIcon();
+  }
+
+  function play() {
+    if (failed) return;
+    if (position >= durationMs) position = 0;
+    start();
+    // AbortError — игру прервали паузой или сменой позиции, это не поломка звука.
+    audio?.play().catch((e) => (e?.name === "AbortError" ? stop() : fail()));
+  }
+
+  function pause() {
+    stop();
+    audio?.pause();
+  }
+
+  /** Звук не открылся: плеер блокируется и говорит об этом, а не «играет» молча по таймеру. */
+  function fail(message = T.record.audioFailed) {
+    if (failed) return;
+    failed = true;
+    pause();
+    audio = null;
+    button.disabled = true;
+    button.title = message;
+    range.setAttribute("aria-disabled", "true");
+    el.classList.add("player--failed");
+    onError?.(message);
   }
 
   function setRate(next) {
@@ -114,6 +142,7 @@ export function createPlayer({ durationMs, onTime }) {
   }
 
   function onPointer(e) {
+    if (failed) return;
     const rect = range.getBoundingClientRect();
     const move = (ev) => seek(((ev.clientX - rect.left) / rect.width) * durationMs);
     move(e);
@@ -132,18 +161,34 @@ export function createPlayer({ durationMs, onTime }) {
       seek(ms);
       if (!playing) play();
     },
-    /** Подключает звук. Если игра уже шла по таймеру, она продолжится со звуком. */
+    /**
+     * Подключает звук. Если игра уже шла по таймеру, она продолжится со звуком. Пауза, игра и конец
+     * файла берутся у самого `<audio>`: их меняют и медиаклавиши Windows, и файл короче `duration_sec`.
+     */
     setSource(src) {
       const was = playing;
       pause();
-      audio = new Audio(src);
-      audio.playbackRate = rate;
-      audio.addEventListener("error", () => {
-        audio = null;
-      });
-      audio.currentTime = position / 1000;
+      const a = new Audio(src);
+      audio = a;
+      a.playbackRate = rate;
+      const mine = (fn) => () => {
+        if (audio === a) fn();
+      };
+      a.addEventListener("error", mine(() => fail()));
+      // Позицию до загрузки данных браузер может не принять: ставим её, когда длительность известна.
+      a.addEventListener("loadedmetadata", mine(() => { a.currentTime = position / 1000; }));
+      a.addEventListener("play", mine(() => { if (!playing) start(); }));
+      a.addEventListener("pause", mine(() => { if (playing) stop(); }));
+      a.addEventListener("ended", mine(() => {
+        stop();
+        position = durationMs;
+        render();
+      }));
+      a.currentTime = position / 1000;
       if (was) play();
     },
+    /** Звук не открылся (например, не нашёлся файл записи). */
+    fail,
     destroy() {
       pause();
       audio?.removeAttribute("src");

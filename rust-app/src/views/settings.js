@@ -17,14 +17,19 @@ const LANGUAGES = [
   ["", T.settings.language.auto],
 ];
 
+/** Группа кнопок «одна из». Выбор отмечается на месте, без перерисовки экрана: фокус остаётся на кнопке. */
 function segmented(options, value, onChange, label) {
-  return h(
-    "div.segmented",
-    { role: "group", "aria-label": label },
-    options.map(([key, text]) =>
-      h("button", { type: "button", "aria-pressed": String(key === value), onclick: () => onChange(key) }, text),
-    ),
+  const buttons = options.map(([key, text]) =>
+    h("button", {
+      type: "button",
+      "aria-pressed": String(key === value),
+      onclick: () => {
+        buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(options[i][0] === key)));
+        onChange(key);
+      },
+    }, text),
   );
+  return h("div.segmented", { role: "group", "aria-label": label }, buttons);
 }
 
 function toggle(checked, label, onChange) {
@@ -114,7 +119,7 @@ export function mountSettings(root) {
       h("section.group", null,
         h("h2.group__title.t-title-20", null, t.groups.look),
         row(t.theme.label, t.theme.hint,
-          segmented(THEMES.map((k) => [k, t.theme[k]]), getTheme(), (theme) => { setTheme(theme); paint(); }, t.theme.label)),
+          segmented(THEMES.map((k) => [k, t.theme[k]]), getTheme(), setTheme, t.theme.label)),
       ),
       h("section.group", null,
         h("h2.group__title.t-title-20", null, t.groups.transcribe),

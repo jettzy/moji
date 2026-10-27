@@ -3,6 +3,7 @@
 // на компьютере, и прогоняет сценарии. Каждый сценарий идёт в своём чистом профиле браузера.
 // Ошибка в консоли страницы тоже считается провалом. Код выхода 1, если что-то упало.
 
+import { fileURLToPath } from "node:url";
 import { clickText, sleep, startApp } from "./lib/harness.mjs";
 
 const tests = [];
@@ -422,6 +423,7 @@ test("говорящие: меню реплики с клавиатуры, по�
   await openRecord(page, "Лекция");
   await openRecord(page, "Совещание");
   check(!(await page.$(".speakers__hint")), "скрытая подсказка вернулась");
+  check(!/null/.test(await text(page, ".text-head")), `в шапке текста лишнее: ${await text(page, ".text-head")}`);
 });
 
 test("вопросы: после ответа видно начало ответа, а не его конец", async (page) => {
@@ -496,6 +498,62 @@ test("говорящие: «Определить говорящих» разме
   await until(page, () => document.querySelectorAll("button.speaker-tag").length > 0, "метки говорящих", 8000);
   check(!(await page.$(".card--queue")), "запись ушла в очередь на расшифровку");
   check(!(await clickText(page, ".record-head__actions .btn", "Определить говорящих")), "кнопка осталась после разметки");
+});
+
+test("запись: своя прокрутка выключает слежение, «К текущему месту» возвращает (O1.5)", async (page) => {
+  await page.setViewport({ width: 1280, height: 760 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await page.click(".seg");
+  await until(page, () => document.querySelector(".seg--active"), "звучащая фраза");
+  check(await page.$eval(".to-current", (b) => b.hidden), "кнопка видна, пока текст сам идёт за звуком");
+  const box = await (await page.$(".transcript")).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel({ deltaY: 2000 });
+  await until(page, () => !document.querySelector(".to-current").hidden, "кнопка «К текущему месту»");
+  const scrolled = await page.$eval(".transcript", (t) => t.scrollTop);
+  check(scrolled > 200, `текст не прокрутился: ${scrolled}`);
+  // Фразы сменяются, но текст остаётся там, куда его прокрутили.
+  await sleep(3000);
+  check((await page.$eval(".transcript", (t) => t.scrollTop)) >= scrolled - 2, "слежение вернуло текст к звучащей фразе");
+  await page.click(".to-current");
+  await until(page, () => {
+    const row = document.querySelector(".seg--active");
+    const t = document.querySelector(".transcript").getBoundingClientRect();
+    const r = row?.getBoundingClientRect();
+    return r && r.top >= t.top && r.bottom <= t.bottom && document.querySelector(".to-current").hidden;
+  }, "звучащая фраза снова на виду");
+});
+
+test("список: файл, добавленный с экрана записи, не уводит на главную (O1.6)", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const [chooser] = await Promise.all([page.waitForFileChooser(), clickText(page, ".sidebar__add .btn", "Добавить запись")]);
+  await chooser.accept([fileURLToPath(import.meta.url)]);
+  await until(page, () => /добавлена в\sочередь/.test(document.querySelector(".notice")?.textContent ?? ""), "уведомление о добавлении");
+  check(await page.$(".transcript"), "экран записи сменился");
+  check(!(await page.$(".drop")), "открылась главная");
+});
+
+test("говорящие: после переименования с клавиатуры фокус на метке (O1.7)", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await page.click("button.speaker-tag");
+  await clickText(page, ".menu__item", "Переименовать");
+  await page.waitForSelector(".speaker-tag__input");
+  await page.keyboard.type("Вера");
+  await page.keyboard.press("Enter");
+  await until(page, () => document.activeElement?.matches("button.speaker-tag") && document.activeElement.textContent.trim() === "Вера", "фокус на переименованной метке");
+  check(!(await page.$(".menu")), "Enter открыл меню метки");
+});
+
+test("настройки: «Устройство» отмечает выбор, тема не сбрасывает фокус (O1.9)", async (page) => {
+  await openSettings(page);
+  await clickText(page, ".segmented button", "Процессор");
+  check(await page.evaluate(() => [...document.querySelectorAll(".segmented button")].find((b) => b.textContent === "Процессор").getAttribute("aria-pressed") === "true"), "выбор устройства не отмечен");
+  const theme = await page.evaluateHandle(() => [...document.querySelectorAll(".segmented button")].find((b) => b.textContent === "Тёмная"));
+  await theme.click();
+  check(await page.evaluate((b) => b.isConnected && document.activeElement === b && b.getAttribute("aria-pressed") === "true", theme), "кнопка темы пересоздана или потеряла фокус");
 });
 
 test("запись: поиск по тексту подсвечивает, считает, переходит и очищается", async (page) => {

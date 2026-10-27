@@ -553,6 +553,8 @@ export function mountRecord(root) {
       const finish = async (save) => {
         if (finished) return;
         finished = true;
+        // Закончили клавишей — фокус возвращается на метку; ушли щелчком в другое место — не отнимаем его.
+        const refocus = document.activeElement === input;
         if (save) {
           const next = [...names];
           while (next.length <= n) next.push("");
@@ -562,10 +564,13 @@ export function mountRecord(root) {
           refreshLabels();
         }
         input.replaceWith(tag);
+        if (refocus) tag.focus();
       };
       input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") finish(true);
-        else if (e.key === "Escape") finish(false);
+        if (e.key !== "Enter" && e.key !== "Escape") return;
+        // Без этого Enter «долетает» до метки, на которую уходит фокус, и открывает её меню.
+        e.preventDefault();
+        finish(e.key === "Enter");
       });
       input.addEventListener("blur", () => finish(true));
       tag.replaceWith(input);
@@ -617,16 +622,47 @@ export function mountRecord(root) {
     () => [icon("person", 18), T.record.detectSpeakers],
   );
 
-  const player = createPlayer({ durationMs, onTime: (ms) => highlight(ms, true) });
+  const player = createPlayer({ durationMs, onTime: (ms) => highlight(ms, true), onError: notify });
 
-  /** Подсвечивает фразу, которая звучит; `follow` прокручивает к ней. */
-  function highlight(ms, follow) {
+  /**
+   * Слежение за звучащей фразой (O1.5). Пользователь сам прокрутил текст — слежение выключается
+   * и появляется «К текущему месту». Включается снова этой кнопкой, щелчком по фразе или отрезку
+   * в ответе, а также само, когда звучащая фраза снова на виду.
+   */
+  let following = true;
+  const toCurrent = h("button.btn.btn--small.to-current", { type: "button", hidden: true, onclick: () => follow() }, icon("musical-note", 16), T.record.toCurrent);
+  const syncToCurrent = () => {
+    toCurrent.hidden = following || activeIndex < 0;
+  };
+  function follow() {
+    following = true;
+    syncToCurrent();
+    rows[activeIndex]?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+  const rowVisible = (row) => {
+    const box = scrollerOf().getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    return r.top >= box.top && r.bottom <= box.bottom;
+  };
+  /** Переход к моменту по щелчку: слежение включается, текст едет за звуком. */
+  const playFrom = (ms) => {
+    following = true;
+    syncToCurrent();
+    player.playFrom(ms);
+  };
+
+  /** Подсвечивает фразу, которая звучит; `auto` — прокрутить к ней, если слежение включено. */
+  function highlight(ms, auto) {
     const i = sentences.findIndex((s) => ms >= s.start_ms && ms < s.end_ms);
     if (i === activeIndex) return;
     rows[activeIndex]?.classList.remove("seg--active");
     activeIndex = i;
     rows[i]?.classList.add("seg--active");
-    if (follow) rows[i]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (auto && rows[i]) {
+      if (following) rows[i].scrollIntoView({ block: "nearest", behavior: "smooth" });
+      else if (rowVisible(rows[i])) following = true;
+    }
+    syncToCurrent();
   }
 
   const transcriptEl = h("div.transcript");
@@ -638,6 +674,28 @@ export function mountRecord(root) {
   };
   transcriptEl.addEventListener("scroll", syncToTop);
   root.addEventListener("scroll", syncToTop);
+
+  // Прокрутку самим пользователем отличаем от автоматической по вводу: колесо, касание, полоса
+  // прокрутки, клавиши. Прокрутка ленты вопросов и меню слежение не трогает.
+  const inText = (target) => transcriptEl.contains(target) || target === transcriptEl
+    || (scrollerOf() === root && !target.closest?.(".ask-popup, .menu, .modal"));
+  const userScroll = (e) => {
+    if (!following || activeIndex < 0 || !inText(e.target)) return;
+    following = false;
+    syncToCurrent();
+  };
+  const SCROLL_KEYS = ["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End"];
+  const onUserKey = (e) => {
+    if (SCROLL_KEYS.includes(e.key) && !e.target.closest?.("input, textarea, [role=slider], [role=separator], .menu")) userScroll(e);
+  };
+  // Щелчок по самой прокручиваемой области (не по реплике) — это полоса прокрутки.
+  const onUserPointer = (e) => {
+    if (e.target === transcriptEl || e.target === root) userScroll(e);
+  };
+  root.addEventListener("wheel", userScroll, { passive: true });
+  root.addEventListener("touchmove", userScroll, { passive: true });
+  root.addEventListener("keydown", onUserKey);
+  root.addEventListener("pointerdown", onUserPointer);
 
   const search = createTextSearch({
     onJump: (mark) => mark.scrollIntoView({ block: "center", behavior: "smooth" }),
@@ -676,7 +734,7 @@ export function mountRecord(root) {
     sentences = groupSentences(segments);
     textEls = sentences.map((seg) => h("span.seg__text", null, seg.text));
     rows = sentences.map((seg, i) => {
-      const row = h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => { if (!window.getSelection()?.isCollapsed) return; player.playFrom(seg.start_ms); } },
+      const row = h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => { if (!window.getSelection()?.isCollapsed) return; playFrom(seg.start_ms); } },
         h("span.seg__time.t-subtitle", null, `${formatTime(seg.start_ms)}–${formatTime(seg.end_ms)}`),
         h("span", null,
           seg.speaker != null && label(seg.speaker),
@@ -712,11 +770,12 @@ export function mountRecord(root) {
     rows[focusedRow]?.focus({ preventScroll: true });
     search.setItems(sentences.map((seg, i) => ({ el: textEls[i], text: seg.text })));
 
-    textHead.replaceChildren(
+    // replaceChildren превращает null в текст «null», поэтому пустые части отбрасываем.
+    textHead.replaceChildren(...[
       searchRow,
       speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag), redetectButton()) : null,
       speakerIds.length && !hintHidden() ? speakersHint() : null,
-    );
+    ].filter(Boolean));
 
     const extra = speakerIds.length ? [h("span.chip", null, icon("person", 16), T.record.speakersCount(speakerIds.length))] : [];
     const head = header(meta, extra, meta.speakers == null && !speakerIds.length && diarizeOn() ? detectButton() : null);
@@ -726,13 +785,14 @@ export function mountRecord(root) {
     // Подсветка звучащей фразы переносится на новые реплики без прокрутки.
     activeIndex = -1;
     if (player.time() > 0) highlight(player.time(), false);
+    else syncToCurrent();
   }
 
   build(current);
 
-  audioUrl(meta.id).then((src) => src && player.setSource(src)).catch((e) => notify(e?.message ?? e));
+  audioUrl(meta.id).then((src) => src && player.setSource(src)).catch((e) => player.fail(String(e?.message ?? e)));
 
-  const ask = askPanel(meta, player);
+  const ask = askPanel(meta, { playFrom });
   const selectionAsk = createSelectionAsk({ container: transcriptEl, textEls: () => textEls, onAsk: (quote) => ask.askAbout(quote) });
   root.append(
     h("div.page.page--wide", null,
@@ -746,6 +806,7 @@ export function mountRecord(root) {
           textHead,
           transcriptEl,
           toTop,
+          toCurrent,
         ),
         ask.el,
       ),
@@ -785,6 +846,10 @@ export function mountRecord(root) {
       document.removeEventListener("keydown", onKeydown);
       root.removeEventListener("scroll", syncToTop);
       root.removeEventListener("scroll", syncHint);
+      root.removeEventListener("wheel", userScroll);
+      root.removeEventListener("touchmove", userScroll);
+      root.removeEventListener("keydown", onUserKey);
+      root.removeEventListener("pointerdown", onUserPointer);
       ask.destroy();
       selectionAsk.destroy();
       playerObserver?.disconnect();

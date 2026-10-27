@@ -70,12 +70,12 @@ export const actions = {
         failed.push(`${String(path).split(/[\\/]/).pop()} (${e?.message ?? e})`);
       }
     }
-    await guard(async () => {
-      await refreshList();
-      set({ view: "home", selectedId: null, current: null });
-    });
+    // Экран не меняется (O1.6): файл бросили в окно, пока открыта запись или настройки, — остаёмся там.
+    // Очередь видна на главной, поэтому вне главной о добавлении говорим уведомлением.
+    await guard(refreshList);
+    const home = get().view === "home";
     if (failed.length) notify(T.files.uploadFailed(failed.join(", ")));
-    else if (added > 1) notify(T.files.uploadedMany(added));
+    else if (added > 1 || (added && !home)) notify(T.files.uploadedMany(added));
   },
 
   /** Загружает сохранённую историю вопросов записи в `chats` (один раз за сеанс). */
@@ -156,15 +156,6 @@ export const actions = {
       if (current?.meta.id === id) current.meta.name = meta.name;
       set({ records: get().records.map((r) => (r.id === id ? { ...r, name: meta.name } : r)) });
       return meta.name;
-    });
-  },
-
-  upload(path) {
-    return guard(async () => {
-      const meta = await api.upload(path);
-      await refreshList();
-      set({ view: "home", selectedId: null, current: null });
-      return meta;
     });
   },
 

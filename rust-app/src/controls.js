@@ -74,8 +74,14 @@ function createMenu({ anchor, items: source, getSelected = () => null, label, on
     } else if (e.key === "Tab") close();
   }
 
+  // Прокрутка страницы не закрывает меню: во время воспроизведения текст прокручивается сам
+  // к текущей фразе, и меню закрывалось бы, едва открывшись. Меню едет за своей кнопкой
+  // и закрывается, только когда кнопка ушла из вида.
   const onScroll = (e) => {
-    if (!menu?.contains(e.target)) close();
+    if (!menu || menu.contains(e.target)) return;
+    const r = anchor.getBoundingClientRect();
+    if (!anchor.isConnected || r.bottom < 0 || r.top > innerHeight || r.width === 0) close();
+    else place();
   };
 
   function open() {

@@ -110,7 +110,11 @@ test("говорящие: объединение двоих, смена гово
   await page.keyboard.press("Enter");
   await until(page, () => document.querySelectorAll("button.speaker-tag")[2]?.textContent.trim() === "Игорь", "имя третьего");
   await (await page.$$("button.speaker-tag"))[2].click();
-  await clickText(page, ".menu__item", "Это Говорящий 2");
+  // Текст прокручивается сам во время воспроизведения: открытое меню от этого не закрывается.
+  await page.$eval(".transcript", (t) => { t.scrollTop += 120; t.dispatchEvent(new Event("scroll")); });
+  await sleep(100);
+  check((await count(page, ".menu__item")) > 0, "меню закрылось от прокрутки текста");
+  check(await clickText(page, ".menu__item", "Это Говорящий 2"), "в меню нет пункта «Это Говорящий 2»");
   await until(page, () => document.querySelectorAll("button.speaker-tag").length === 2, "два говорящих после объединения");
   check((await tags())[1] === "Игорь", `имя после объединения: ${await tags()}`);
   check(/Говорящих: 2/.test(await text(page, ".record-head__meta")), "счётчик говорящих не обновился");

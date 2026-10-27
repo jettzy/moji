@@ -6,8 +6,8 @@ import { contextMenu, menuButton } from "../controls.js";
 import { createTextSearch } from "./textsearch.js";
 import { createSelectionAsk } from "./selection-ask.js";
 import { icon } from "../icons.js";
-import { get, set } from "../state.js";
-import { api, audioUrl } from "../api.js";
+import { get, subscribe } from "../state.js";
+import { audioUrl } from "../api.js";
 import { actions, notify } from "../actions.js";
 import { createPlayer } from "./player.js";
 import { groupSentences } from "../sentences.js";
@@ -105,7 +105,8 @@ function speakersHint() {
   return el;
 }
 
-function header(meta, extra) {
+/** `detect` — кнопка «Определить говорящих» для готовой записи без разметки (или `null`). */
+function header(meta, extra, detect = null) {
   const chips = [
     h("span.chip", null, formatDate(meta.created_at)),
     meta.duration_sec != null && h("span.chip", null, formatDuration(meta.duration_sec)),
@@ -122,8 +123,7 @@ function header(meta, extra) {
       h("div.record-head__meta.t-subtitle", null, chips),
     ),
     h("div.record-head__actions", null,
-      done && meta.speakers == null && diarizeOn() &&
-        h("button.btn", { type: "button", title: T.record.detectSpeakersHint, onclick: () => actions.retry(meta.id) }, icon("person", 18), T.record.detectSpeakers),
+      done && detect,
       done && h("button.btn", { type: "button", onclick: () => actions.copyText(meta.id) }, icon("copy", 18), T.record.copy),
       done && menuButton({
         button: h("button.btn", { type: "button" }, icon("download", 18), T.record.save, icon("chevron-down", 16)),
@@ -142,9 +142,10 @@ function header(meta, extra) {
 function askPanel(meta, player) {
   const log = h("div.ask__log");
   const input = h("input.field", { type: "text", placeholder: T.ask.placeholder, autocomplete: "off", "aria-label": T.ask.label });
-  const clearBtn = h("button.btn.btn--icon.btn--tiny", { type: "button", hidden: true, "aria-label": T.ask.clear, title: T.ask.clear, onclick: async () => { if (await actions.clearChat(meta.id)) paint(); } }, icon("bin", 16));
+  const clearBtn = h("button.btn.btn--icon.btn--tiny", { type: "button", hidden: true, "aria-label": T.ask.clear, title: T.ask.clear, onclick: () => actions.clearChat(meta.id) }, icon("bin", 16));
   const send = h("button.btn.btn--primary.btn--send", { type: "submit", "aria-label": T.ask.send, title: T.ask.send }, icon("arrow-up", 20));
-  let busy = false;
+  /** Ответ готовится: вопрос лежит в `asking` (общее состояние, переживает уход с записи). */
+  const pending = () => get().asking[meta.id] ?? null;
   /** Помечает кнопку «Вопросы», если ответ пришёл при закрытом окне (задаётся ниже). */
   let newAnswerMark = () => {};
 
@@ -175,9 +176,25 @@ function askPanel(meta, player) {
   /** Пузырь ожидания: бегущие точки, этап («Запускаю модель») и кнопка «Остановить». */
   let stageEl = null;
   let hintEl = null;
-  const statusBubble = () => {
-    stageEl = h("span.t-subtitle.muted", null, T.ask.searching);
+  /** Подпись этапа; для длинной записи — часть и оценка, сколько осталось. */
+  const stageText = (p) => {
+    if (!p.part) return T.ask.stage[p.stage] ?? T.ask.searching;
+    const [i, n] = p.part;
+    let text = T.ask.readingPart(i, n);
+    if (i >= 2 && p.firstPartAt) {
+      const left = Math.round(((p.at - p.firstPartAt) / (i - 1)) * (n - i + 1) / 60000);
+      if (left >= 1) text += ` · ${T.ask.remaining(left)}`;
+    }
+    return text;
+  };
+  const paintStage = (p) => {
+    if (stageEl) stageEl.textContent = stageText(p);
+    if (hintEl) hintEl.hidden = !p.long;
+  };
+  const statusBubble = (p) => {
+    stageEl = h("span.t-subtitle.muted");
     hintEl = h("div.bubble__note.t-subtitle.bubble__hint", { hidden: true }, T.ask.longHint);
+    paintStage(p);
     return h("div.bubble.bubble--bot.bubble--status", { role: "status", "aria-live": "polite" },
       h("span.bubble--typing", null, h("i"), h("i"), h("i")),
       stageEl,
@@ -198,10 +215,13 @@ function askPanel(meta, player) {
   function paint({ toAnswer = false } = {}) {
     clear(log);
     const messages = get().chats[meta.id] ?? [];
-    clearBtn.hidden = !messages.length || busy;
-    if (!messages.length && !busy) log.append(empty());
+    const p = pending();
+    clearBtn.hidden = !messages.length || Boolean(p);
+    send.disabled = Boolean(p);
+    stageEl = hintEl = null;
+    if (!messages.length && !p) log.append(empty());
     else log.append(...messages.map(bubble));
-    if (busy) log.append(statusBubble());
+    if (p) log.append(statusBubble(p));
     const scroll = () => {
       const question = toAnswer ? [...log.querySelectorAll(".bubble--user")].at(-1) : null;
       if (question) log.scrollTop += question.getBoundingClientRect().top - log.getBoundingClientRect().top - 8;
@@ -212,79 +232,43 @@ function askPanel(meta, player) {
     requestAnimationFrame(scroll);
   }
 
-  /** Номер текущего вопроса: ответ на остановленный вопрос отбрасывается. */
-  let turn = 0;
-  let pending = "";
-  /** Когда началась первая часть длинной записи: по ней оценивается, сколько осталось. */
-  let firstPartAt = 0;
-  const onStage = (e) => {
-    if (e.detail.id !== meta.id || !stageEl) return;
-    const { stage, part } = e.detail;
-    let text = T.ask.stage[stage] ?? T.ask.searching;
-    if (part) {
-      const [i, n] = part;
-      const now = Date.now();
-      if (i === 1) firstPartAt = now;
-      text = T.ask.readingPart(i, n);
-      if (i >= 2 && firstPartAt) {
-        const left = Math.round(((now - firstPartAt) / (i - 1)) * (n - i + 1) / 60000);
-        if (left >= 1) text += ` · ${T.ask.remaining(left)}`;
-      }
-      if (hintEl) hintEl.hidden = false;
-    }
-    stageEl.textContent = text;
-  };
-
   /** Останавливает ответ: вопрос убирается из истории и возвращается в поле ввода. */
   function stop() {
-    if (!busy) return;
-    turn += 1;
-    document.removeEventListener("ask-stage", onStage);
-    api.cancelAsk(meta.id).catch(() => {});
-    busy = false;
-    send.disabled = false;
-    const chats = get().chats;
-    set({ chats: { ...chats, [meta.id]: (chats[meta.id] ?? []).slice(0, -1) } });
-    input.value = pending;
-    paint();
+    const question = actions.stopAsk(meta.id);
+    if (question == null) return;
+    input.value = question;
     input.focus();
-    notify(T.ask.stopped);
   }
 
-  async function submit(question) {
+  function submit(question) {
     question = question.trim();
-    if (!question || busy) return;
+    if (!question || pending()) return;
     input.value = "";
-    pending = question;
-    firstPartAt = 0;
-    const mine = ++turn;
-    document.addEventListener("ask-stage", onStage);
-    busy = true;
-    send.disabled = true;
-    const chats = get().chats;
-    set({ chats: { ...chats, [meta.id]: [...(chats[meta.id] ?? []), { role: "user", text: question }] } });
-    paint();
-    let reply;
-    try {
-      const r = await api.ask(meta.id, question);
-      reply = { role: "bot", text: r.text, hits: r.hits, note: r.llm_error, general: r.general };
-    } catch (e) {
-      reply = { role: "bot", text: String(e?.message ?? e), hits: [], error: true };
-    }
-    if (mine !== turn) return;
-    document.removeEventListener("ask-stage", onStage);
-    busy = false;
-    send.disabled = false;
-    const now = get().chats;
-    set({ chats: { ...now, [meta.id]: [...(now[meta.id] ?? []), reply] } });
-    paint({ toAnswer: true });
-    newAnswerMark();
-    actions.saveChat(meta.id);
+    actions.ask(meta.id, question);
   }
+
+  // Панель перерисовывается от общего состояния: вопрос, этап, ответ, очистка истории.
+  // Этап меняется часто, поэтому для него правится только подпись пузыря ожидания.
+  let shownMessages = get().chats[meta.id];
+  let wasPending = Boolean(pending());
+  const unsubscribe = subscribe((keys) => {
+    if (!keys.includes("chats") && !keys.includes("asking")) return;
+    const messages = get().chats[meta.id];
+    const p = pending();
+    if (messages === shownMessages && Boolean(p) === wasPending) {
+      if (p) paintStage(p);
+      return;
+    }
+    const answered = wasPending && !p && (messages?.length ?? 0) > (shownMessages?.length ?? 0);
+    shownMessages = messages;
+    wasPending = Boolean(p);
+    paint({ toAnswer: answered });
+    if (answered) newAnswerMark();
+  });
 
   const form = h("form.ask__form", { onsubmit: (e) => { e.preventDefault(); submit(input.value); } }, input, send);
   paint();
-  actions.loadChat(meta.id).then(paint);
+  actions.loadChat(meta.id);
 
   // В узком окне (до 1200 px) панель вопросов — всплывающее окно справа снизу, открывается кнопкой «Вопросы».
   // В широком окне эти кнопки скрыты стилями, панель стоит второй колонкой.
@@ -487,6 +471,7 @@ function askPanel(meta, player) {
     fab,
     askAbout,
     destroy() {
+      unsubscribe();
       document.removeEventListener("keydown", onKey);
       narrow.removeEventListener("change", syncHeight);
       window.removeEventListener("resize", syncHeight);
@@ -508,7 +493,8 @@ export function mountRecord(root) {
     return { update() {}, destroy() {} };
   }
 
-  const { meta, transcript } = current;
+  let { meta } = current;
+  const { transcript } = current;
   if (meta.status !== "done" || !transcript) {
     const slot = h("div");
     root.append(h("div.page", null, header(meta, []), slot));
@@ -523,13 +509,20 @@ export function mountRecord(root) {
     return { update, destroy() {} };
   }
 
-  const segments = transcript.segments;
-  const durationMs = Math.round((meta.duration_sec ?? 0) * 1000) || (segments.at(-1)?.end_ms ?? 0);
-  const speakerIds = [...new Set(segments.map((s) => s.speaker).filter((s) => s != null))].sort((a, b) => a - b);
-
+  // Готовая запись. Плеер, панель вопросов и рамка текста создаются один раз; реплики, метки говорящих
+  // и шапка собираются в `build` и пересобираются на месте, когда разметка говорящих меняется (O1.1):
+  // воспроизведение, прокрутка и вопросы при этом не сбрасываются.
+  const durationMs = Math.round((meta.duration_sec ?? 0) * 1000) || (transcript.segments.at(-1)?.end_ms ?? 0);
+  let speakerIds = [];
   // Имена говорящих правятся на месте: метки обновляются без перерисовки экрана и плеера.
-  const names = [...(meta.speaker_names ?? [])];
-  const labels = [];
+  let names = [];
+  let labels = [];
+  let sentences = [];
+  let textEls = [];
+  let rows = [];
+  let headEl = null;
+  let activeIndex = -1;
+
   const label = (n, tag = "span.seg__who.t-subtitle") => {
     const el = h(tag, null, speakerName(n, names));
     labels.push({ n, el });
@@ -582,73 +575,61 @@ export function mountRecord(root) {
     return tag;
   }
 
+  /**
+   * Разметка говорящих заново (`speakers` — точное число или `null`). Долго: звук читается заново.
+   * Пока идёт, кнопки показывают ход и второй запуск невозможен. Кнопки пересоздаются вместе с шапкой,
+   * поэтому их вид задаёт `paintDetect` по общему флагу, а не каждая кнопка сама.
+   */
+  let detecting = false;
+  let detectButtons = [];
+  const paintDetect = () => detectButtons.forEach(({ btn, idle }) => {
+    btn.disabled = detecting;
+    btn.replaceChildren(...(detecting ? [icon("arrow-rotate", 16), T.record.redetecting] : idle()));
+  });
+  async function detect(speakers) {
+    if (detecting) return;
+    detecting = true;
+    paintDetect();
+    await actions.rediarize(meta.id, speakers);
+    detecting = false;
+    paintDetect();
+  }
+  function registerDetect(btn, idle) {
+    detectButtons.push({ btn, idle });
+    paintDetect();
+    return btn;
+  }
+
   /** Пересчёт разметки говорящих: автоматически или с известным числом людей. */
-  let redetecting = false;
-  const redetectBtn = menuButton({
-    button: h("button.btn.btn--small", { type: "button", title: T.record.redetectHint }, icon("arrow-rotate", 16), T.record.redetect),
+  const redetectButton = () => registerDetect(menuButton({
+    button: h("button.btn.btn--small", { type: "button", title: T.record.redetectHint }),
     label: T.record.redetectMenu,
     items: () => [
       { key: "auto", label: T.record.redetectAuto, hint: T.record.redetectHint },
       ...[1, 2, 3, 4, 5, 6].map((k) => ({ key: String(k), label: T.record.redetectCount(k) })),
     ],
-    onSelect: async (key) => {
-      if (redetecting) return;
-      redetecting = true;
-      redetectBtn.disabled = true;
-      redetectBtn.replaceChildren(icon("arrow-rotate", 16), T.record.redetecting);
-      await actions.rediarize(meta.id, key === "auto" ? null : Number(key));
-      // При успехе экран перерисуется с новой разметкой; при ошибке возвращаем кнопку.
-      redetecting = false;
-      redetectBtn.disabled = false;
-      redetectBtn.replaceChildren(icon("arrow-rotate", 16), T.record.redetect);
-    },
-  });
+    onSelect: (key) => detect(key === "auto" ? null : Number(key)),
+  }), () => [icon("arrow-rotate", 16), T.record.redetect]);
 
-  // Показываем целые предложения с диапазоном времени, а не обрывки сегментов whisper.
-  const sentences = groupSentences(segments);
-  const textEls = sentences.map((seg) => h("span.seg__text", null, seg.text));
-  const rows = sentences.map((seg, i) => {
-    const row = h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => { if (!window.getSelection()?.isCollapsed) return; player.playFrom(seg.start_ms); } },
-      h("span.seg__time.t-subtitle", null, `${formatTime(seg.start_ms)}–${formatTime(seg.end_ms)}`),
-      h("span", null,
-        seg.speaker != null && label(seg.speaker),
-        textEls[i],
-      ),
-    );
-    if (speakerIds.length) {
-      contextMenu({
-        anchor: row,
-        label: T.record.assignMenu,
-        title: T.record.assignTitle,
-        items: () => [
-          ...speakerIds.filter((o) => o !== seg.speaker).map((o) => ({ key: String(o), label: speakerName(o, names) })),
-          { key: "new", label: T.record.assignNew },
-        ],
-        onSelect: (key) => actions.editSpeakers(meta.id, {
-          kind: "assign",
-          start_ms: seg.start_ms,
-          end_ms: seg.end_ms,
-          speaker: key === "new" ? Math.max(...speakerIds) + 1 : Number(key),
-        }),
-      });
-    }
-    return row;
-  });
+  /** «Определить говорящих» в шапке записи, где разметки ещё нет: размечает готовый текст, не расшифровывая заново (O1.3). */
+  const detectButton = () => registerDetect(
+    h("button.btn", { type: "button", title: T.record.detectSpeakersHint, onclick: () => detect(null) }),
+    () => [icon("person", 18), T.record.detectSpeakers],
+  );
 
-  let activeIndex = -1;
-  const player = createPlayer({
-    durationMs,
-    onTime(ms) {
-      const i = sentences.findIndex((s) => ms >= s.start_ms && ms < s.end_ms);
-      if (i === activeIndex) return;
-      rows[activeIndex]?.classList.remove("seg--active");
-      activeIndex = i;
-      rows[i]?.classList.add("seg--active");
-      rows[i]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    },
-  });
+  const player = createPlayer({ durationMs, onTime: (ms) => highlight(ms, true) });
 
-  const transcriptEl = h("div.transcript", null, rows);
+  /** Подсвечивает фразу, которая звучит; `follow` прокручивает к ней. */
+  function highlight(ms, follow) {
+    const i = sentences.findIndex((s) => ms >= s.start_ms && ms < s.end_ms);
+    if (i === activeIndex) return;
+    rows[activeIndex]?.classList.remove("seg--active");
+    activeIndex = i;
+    rows[i]?.classList.add("seg--active");
+    if (follow) rows[i]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  const transcriptEl = h("div.transcript");
   const toTop = h("button.btn.btn--icon.to-top", { type: "button", hidden: true, "aria-label": T.record.toTop, title: T.record.toTop, onclick: () => scrollerOf().scrollTo({ top: 0, behavior: "smooth" }) }, icon("chevron-up", 20));
   /** Что прокручивается: список реплик в широком окне, вся страница в узком. */
   const scrollerOf = () => (getComputedStyle(transcriptEl).overflowY === "auto" ? transcriptEl : root);
@@ -659,7 +640,6 @@ export function mountRecord(root) {
   root.addEventListener("scroll", syncToTop);
 
   const search = createTextSearch({
-    items: sentences.map((seg, i) => ({ el: textEls[i], text: seg.text })),
     onJump: (mark) => mark.scrollIntoView({ block: "center", behavior: "smooth" }),
   });
   // Ctrl+F ищет по тексту записи, а не открывает поиск окна.
@@ -678,23 +658,85 @@ export function mountRecord(root) {
   // Как только шапка текста прилипла к плееру, подсказку про говорящих прячем: она занимает место.
   const playerSentinel = h("div.player-sentinel");
   const headSentinel = h("div.player-sentinel");
-  const textHead = h("div.text-head", null,
-    h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
-    speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag), redetectBtn) : null,
-    speakerIds.length && !hintHidden() ? speakersHint() : null,
-  );
+  const searchRow = h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el);
+  const textHead = h("div.text-head");
   let syncHint = () => {};
   let playerObserver = null;
 
+  /** Собирает всё, что зависит от разметки говорящих: шапку записи, метки над текстом и реплики. */
+  function build(record) {
+    meta = record.meta;
+    const segments = record.transcript.segments;
+    speakerIds = [...new Set(segments.map((s) => s.speaker).filter((s) => s != null))].sort((a, b) => a - b);
+    names = [...(meta.speaker_names ?? [])];
+    labels = [];
+    detectButtons = [];
+
+    // Показываем целые предложения с диапазоном времени, а не обрывки сегментов whisper.
+    sentences = groupSentences(segments);
+    textEls = sentences.map((seg) => h("span.seg__text", null, seg.text));
+    rows = sentences.map((seg, i) => {
+      const row = h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => { if (!window.getSelection()?.isCollapsed) return; player.playFrom(seg.start_ms); } },
+        h("span.seg__time.t-subtitle", null, `${formatTime(seg.start_ms)}–${formatTime(seg.end_ms)}`),
+        h("span", null,
+          seg.speaker != null && label(seg.speaker),
+          textEls[i],
+        ),
+      );
+      if (speakerIds.length) {
+        contextMenu({
+          anchor: row,
+          label: T.record.assignMenu,
+          title: T.record.assignTitle,
+          items: () => [
+            ...speakerIds.filter((o) => o !== seg.speaker).map((o) => ({ key: String(o), label: speakerName(o, names) })),
+            { key: "new", label: T.record.assignNew },
+          ],
+          onSelect: (key) => actions.editSpeakers(meta.id, {
+            kind: "assign",
+            start_ms: seg.start_ms,
+            end_ms: seg.end_ms,
+            speaker: key === "new" ? Math.max(...speakerIds) + 1 : Number(key),
+          }),
+        });
+      }
+      return row;
+    });
+
+    // Фокус был на реплике (меню с клавиатуры): после пересборки возвращаем его на ту же реплику.
+    const focusedRow = rows.length ? [...transcriptEl.children].indexOf(document.activeElement) : -1;
+    const scroller = scrollerOf();
+    const top = scroller.scrollTop;
+    transcriptEl.replaceChildren(...rows);
+    scroller.scrollTop = top;
+    rows[focusedRow]?.focus({ preventScroll: true });
+    search.setItems(sentences.map((seg, i) => ({ el: textEls[i], text: seg.text })));
+
+    textHead.replaceChildren(
+      searchRow,
+      speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag), redetectButton()) : null,
+      speakerIds.length && !hintHidden() ? speakersHint() : null,
+    );
+
+    const extra = speakerIds.length ? [h("span.chip", null, icon("person", 16), T.record.speakersCount(speakerIds.length))] : [];
+    const head = header(meta, extra, meta.speakers == null && !speakerIds.length && diarizeOn() ? detectButton() : null);
+    headEl?.replaceWith(head);
+    headEl = head;
+
+    // Подсветка звучащей фразы переносится на новые реплики без прокрутки.
+    activeIndex = -1;
+    if (player.time() > 0) highlight(player.time(), false);
+  }
+
+  build(current);
+
   audioUrl(meta.id).then((src) => src && player.setSource(src)).catch((e) => notify(e?.message ?? e));
 
-  const extra = speakerIds.length ? [h("span.chip", null, icon("person", 16), T.record.speakersCount(speakerIds.length))] : [];
-
   const ask = askPanel(meta, player);
-  const selectionAsk = createSelectionAsk({ container: transcriptEl, textEls, onAsk: (quote) => ask.askAbout(quote) });
+  const selectionAsk = createSelectionAsk({ container: transcriptEl, textEls: () => textEls, onAsk: (quote) => ask.askAbout(quote) });
   root.append(
     h("div.page.page--wide", null,
-      header(meta, extra),
+      headEl,
       playerSentinel,
       player.el,
       h("div.split", null,
@@ -733,6 +775,12 @@ export function mountRecord(root) {
 
   return {
     update() {},
+    /** Новая версия этой же готовой записи: пересобираем текст на месте. `false` — нужен новый экран. */
+    replace(record) {
+      if (record?.meta.id !== meta.id || record.meta.status !== "done" || !record.transcript) return false;
+      build(record);
+      return true;
+    },
     destroy() {
       document.removeEventListener("keydown", onKeydown);
       root.removeEventListener("scroll", syncToTop);

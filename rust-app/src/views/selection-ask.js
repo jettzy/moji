@@ -6,7 +6,8 @@ import { T } from "../strings.js";
 import { buildQuote } from "../quote.js";
 
 /**
- * `container` — список реплик, `textEls` — элементы с текстом реплик (без времени и меток говорящих),
+ * `container` — список реплик, `textEls()` — элементы с текстом реплик (без времени и меток говорящих;
+ * функция, потому что реплики пересобираются после правки говорящих),
  * `onAsk(quote)` — что сделать с цитатой. Возвращает `{ el, destroy }`: `el` кладётся на страницу один раз.
  */
 export function createSelectionAsk({ container, textEls, onAsk }) {
@@ -40,7 +41,7 @@ export function createSelectionAsk({ container, textEls, onAsk }) {
     const range = sel.getRangeAt(0);
     // Только выделение целиком внутри расшифровки: из шапки, вопросов или поиска вопрос не задаём.
     if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return hide();
-    const text = buildQuote(textEls.map((el) => partOf(range, el)));
+    const text = buildQuote(textEls().map((el) => partOf(range, el)));
     if (!text) return hide();
     const rect = range.getBoundingClientRect();
     if (rect.bottom < 0 || rect.top > window.innerHeight) return hide();

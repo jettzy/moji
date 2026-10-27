@@ -48,7 +48,9 @@ function renderNotice() {
 subscribe((keys) => {
   const has = (...names) => names.some((n) => keys.includes(n));
   if (has("records", "selectedId", "view", "progress", "query")) renderSidebar(sidebar);
-  if (has("view", "selectedId", "current")) mountMain();
+  // Новая версия той же записи (правка говорящих) обновляется на месте: плеер, прокрутка и вопросы остаются.
+  const remount = has("view", "selectedId") || (has("current") && !mounted?.replace?.(get().current));
+  if (remount) mountMain();
   else if (has("records", "progress", "setup", "setupProgress")) mounted?.update?.(keys);
   if (has("notice")) renderNotice();
 });

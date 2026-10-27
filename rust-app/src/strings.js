@@ -97,7 +97,7 @@ export const T = deep({
     rename: "Переименовать",
     renameLabel: "Название записи",
     detectSpeakers: "Определить говорящих",
-    detectSpeakersHint: "Запись обработается заново, это займёт столько же времени, сколько расшифровка.",
+    detectSpeakersHint: "Текст останется прежним, программа заново прослушает запись и подпишет реплики по голосам",
     speakersCount: (n) => `Говорящих: ${n}`,
     textTitle: "Текст",
     searchPlaceholder: "Найти в тексте",

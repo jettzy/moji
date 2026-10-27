@@ -11,7 +11,7 @@ const normalize = (text) => text.toLowerCase().replaceAll("ё", "е");
  * `items`: [{ el, text }] — элемент с текстом предложения и сам текст.
  * `onJump(mark)` вызывается, когда нужно показать текущее совпадение.
  */
-export function createTextSearch({ items, onJump }) {
+export function createTextSearch({ items = [], onJump }) {
   let matches = [];
   let current = -1;
 
@@ -71,7 +71,9 @@ export function createTextSearch({ items, onJump }) {
     current = -1;
   }
 
-  function run() {
+  /** `keep`: текст перерисовали, а запрос тот же — остаёмся на том же совпадении и не прокручиваем. */
+  function run({ keep = false } = {}) {
+    const was = current;
     reset();
     const query = normalize(input.value.trim());
     if (query) {
@@ -92,16 +94,16 @@ export function createTextSearch({ items, onJump }) {
           item.marked = true;
         }
       }
-      if (matches.length) show(0);
+      if (matches.length) show(keep ? Math.min(Math.max(was, 0), matches.length - 1) : 0, !keep);
     }
     paintCount(Boolean(query));
   }
 
-  function show(index) {
+  function show(index, jump = true) {
     matches[current]?.classList.remove("mark--current");
     current = (index + matches.length) % matches.length;
     matches[current].classList.add("mark--current");
-    onJump?.(matches[current]);
+    if (jump) onJump?.(matches[current]);
     paintCount(true);
   }
 
@@ -120,6 +122,12 @@ export function createTextSearch({ items, onJump }) {
     focus() {
       input.focus();
       input.select();
+    },
+    /** Новые элементы текста (расшифровку перерисовали): запрос и подсветка сохраняются. */
+    setItems(next) {
+      reset();
+      items = next;
+      run({ keep: true });
     },
     destroy: reset,
   };

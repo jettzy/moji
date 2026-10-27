@@ -125,6 +125,8 @@ export function createPlayer({ durationMs, onTime }) {
   return {
     el,
     seek,
+    /** Текущая позиция, мс. */
+    time: () => position,
     /** Перейти к моменту и сразу играть. */
     playFrom(ms) {
       seek(ms);

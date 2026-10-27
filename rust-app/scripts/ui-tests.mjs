@@ -449,6 +449,55 @@ test("говорящие: определить заново с известны�
   await until(page, () => /говорящих: 2/.test(document.querySelector(".notice")?.textContent ?? ""), "уведомление о готовности");
 });
 
+test("говорящие: правка разметки не сбрасывает плеер, прокрутку, поиск и вопрос (O1.1)", async (page) => {
+  await page.setViewport({ width: 1280, height: 760 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await page.type(".tsearch__input", "релиз");
+  await page.type(".ask__form input", "Черновик вопроса");
+  await page.$eval(".transcript", (t) => { window.__transcript = t; });
+  const box = await (await page.$(".player .range")).boundingBox();
+  await page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
+  const before = await text(page, ".player__time");
+  // Передаём реплику, которая сейчас не звучит, другому говорящему.
+  const row = (await page.$$(".seg"))[1];
+  await row.click({ button: "right" });
+  await clickText(page, ".menu__item", "Новый говорящий");
+  await until(page, () => document.querySelectorAll("button.speaker-tag").length === 4, "четвёртый говорящий");
+  check(await page.evaluate(() => document.querySelector(".transcript") === window.__transcript), "экран записи собран заново");
+  check((await text(page, ".player__time")) === before, `плеер сбросился: ${before} → ${await text(page, ".player__time")}`);
+  check((await page.$eval(".ask__form input", (i) => i.value)) === "Черновик вопроса", "черновик вопроса пропал");
+  check((await page.$eval(".tsearch__input", (i) => i.value)) === "релиз", "запрос поиска пропал");
+  check((await count(page, ".seg mark")) > 0, "подсветка поиска пропала");
+  check(/Говорящих: 4/.test(await text(page, ".record-head__meta")), "шапка не обновилась");
+});
+
+test("вопросы: ответ не теряется, если уйти на другую запись и вернуться (O1.2)", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await page.type(".ask__form input", "Что решили по бюджету?");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".bubble--status");
+  await openRecord(page, "Лекция");
+  await openRecord(page, "Совещание");
+  await page.waitForSelector(".bubble--status");
+  check(await page.$eval(".btn--send", (b) => b.disabled), "пока готовится ответ, второй вопрос задать можно");
+  await until(page, () => document.querySelectorAll(".ask__log .bubble--bot .hit").length >= 1, "ответ после возврата", 15000);
+  check((await count(page, ".ask__log .bubble")) === 2, `в ленте не вопрос и ответ: ${await count(page, ".ask__log .bubble")}`);
+  check(!(await page.$(".bubble--status")), "пузырь ожидания остался после ответа");
+});
+
+test("говорящие: «Определить говорящих» размечает текст без новой расшифровки (O1.3)", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Лекция");
+  check(!(await page.$("button.speaker-tag")), "у записи уже есть говорящие");
+  await clickText(page, ".record-head__actions .btn", "Определить говорящих");
+  await until(page, () => /Определяю/.test(document.querySelector(".record-head__actions .btn")?.textContent ?? ""), "кнопка показывает ход");
+  await until(page, () => document.querySelectorAll("button.speaker-tag").length > 0, "метки говорящих", 8000);
+  check(!(await page.$(".card--queue")), "запись ушла в очередь на расшифровку");
+  check(!(await clickText(page, ".record-head__actions .btn", "Определить говорящих")), "кнопка осталась после разметки");
+});
+
 test("запись: поиск по тексту подсвечивает, считает, переходит и очищается", async (page) => {
   await openHome(page);
   await openRecord(page, "Совещание");

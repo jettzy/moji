@@ -6,6 +6,8 @@ import { T } from "./strings.js";
 import { confirmDialog, formatTime } from "./ui.js";
 
 let noticeTimer = 0;
+/** Номер вопроса: ответ на остановленный вопрос отбрасывается. */
+let askTurn = 0;
 
 export function notify(message) {
   clearTimeout(noticeTimer);
@@ -84,6 +86,45 @@ export const actions = {
       // За время загрузки пользователь мог уже задать вопрос: тогда его сообщения важнее.
       if (!(id in get().chats)) set({ chats: { ...get().chats, [id]: messages } });
     });
+  },
+
+  /**
+   * Задаёт вопрос по записи. Пока ответ готовится, вопрос лежит в `asking[id]`; ответ дописывается
+   * в историю, даже если панель вопросов за это время закрыли или открыли другую запись.
+   */
+  async ask(id, question) {
+    if (get().asking[id]) return;
+    // Сначала история с диска: иначе сохранение после ответа затёрло бы её одним новым вопросом.
+    await actions.loadChat(id);
+    if (get().asking[id]) return;
+    const turn = ++askTurn;
+    set({
+      chats: { ...get().chats, [id]: [...(get().chats[id] ?? []), { role: "user", text: question }] },
+      asking: { ...get().asking, [id]: { turn, question, stage: null, part: null, firstPartAt: 0, at: 0, long: false } },
+    });
+    let reply;
+    try {
+      const r = await api.ask(id, question);
+      reply = { role: "bot", text: r.text, hits: r.hits, note: r.llm_error, general: r.general };
+    } catch (e) {
+      reply = { role: "bot", text: String(e?.message ?? e), hits: [], error: true };
+    }
+    // Вопрос остановили: ответ на него не нужен.
+    if (get().asking[id]?.turn !== turn) return;
+    const { [id]: _, ...asking } = get().asking;
+    set({ chats: { ...get().chats, [id]: [...(get().chats[id] ?? []), reply] }, asking });
+    actions.saveChat(id);
+  },
+
+  /** Останавливает ответ: вопрос убирается из истории. Возвращает текст вопроса или `null`. */
+  stopAsk(id) {
+    const pending = get().asking[id];
+    if (!pending) return null;
+    api.cancelAsk(id).catch(() => {});
+    const { [id]: _, ...asking } = get().asking;
+    set({ chats: { ...get().chats, [id]: (get().chats[id] ?? []).slice(0, -1) }, asking });
+    notify(T.ask.stopped);
+    return pending.question;
   },
 
   /** Сохраняет историю вопросов записи. Ответы-ошибки не сохраняются. */
@@ -292,9 +333,13 @@ export const actions = {
     if (["done", "error", "cancelled"].includes(event.state)) actions.setupRefresh();
   },
 
-  /** Этап ответа на вопрос от бэкенда: панель вопросов слушает событие документа. */
-  onAskStage(event) {
-    document.dispatchEvent(new CustomEvent("ask-stage", { detail: event }));
+  /** Этап ответа на вопрос от бэкенда. Время первой части нужно, чтобы оценить, сколько осталось. */
+  onAskStage({ id, stage, part }) {
+    const pending = get().asking[id];
+    if (!pending) return;
+    const at = Date.now();
+    const firstPartAt = part?.[0] === 1 ? at : pending.firstPartAt;
+    set({ asking: { ...get().asking, [id]: { ...pending, stage, part: part ?? null, firstPartAt, at, long: pending.long || Boolean(part) } } });
   },
 
   /** События очереди от бэкенда. */

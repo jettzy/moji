@@ -15,7 +15,9 @@ export function closeMenu() {
  * Общее ядро меню. Меню рисуется поверх страницы (position: fixed), чтобы его не обрезали
  * карточки с overflow. `items`: [{ key, label, hint }]. Возвращает { open, close, isOpen }.
  */
-function createMenu({ anchor, items, getSelected = () => null, label, onChoose, onClose }) {
+function createMenu({ anchor, items: source, getSelected = () => null, label, onChoose, onClose, trigger = "click" }) {
+  /** Пункты можно задать функцией: тогда они строятся заново при каждом открытии. */
+  let items = typeof source === "function" ? [] : source;
   let selected = null;
   let menu = null;
   let active = -1;
@@ -79,6 +81,7 @@ function createMenu({ anchor, items, getSelected = () => null, label, onChoose, 
   function open() {
     if (menu) return;
     closeMenu();
+    if (typeof source === "function") items = source();
     selected = getSelected();
     active = Math.max(0, items.findIndex((it) => it.key === selected));
     menu = h(
@@ -135,13 +138,21 @@ function createMenu({ anchor, items, getSelected = () => null, label, onChoose, 
     onClose?.();
   }
 
-  anchor.addEventListener("click", () => (menu ? close() : open()));
-  anchor.addEventListener("keydown", (e) => {
-    if (!menu && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+  if (trigger === "context") {
+    // Меню по правой кнопке или клавише контекстного меню; обычный щелчок остаётся за элементом.
+    anchor.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       open();
-    }
-  });
+    });
+  } else {
+    anchor.addEventListener("click", () => (menu ? close() : open()));
+    anchor.addEventListener("keydown", (e) => {
+      if (!menu && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        open();
+      }
+    });
+  }
 
   return { open, close, isOpen: () => Boolean(menu) };
 }
@@ -177,7 +188,7 @@ export function dropdown({ options, value, onChange, label, disabled = false, cl
 }
 
 /**
- * Кнопка с меню действий. `items`: [{ key, label, hint }]; `onSelect(key)`.
+ * Кнопка с меню действий. `items`: [{ key, label, hint }] или функция, которая их строит; `onSelect(key)`.
  * Возвращает кнопку; подпись и иконку задаёт вызывающий.
  */
 export function menuButton({ button, items, label, onSelect }) {
@@ -185,6 +196,15 @@ export function menuButton({ button, items, label, onSelect }) {
   button.setAttribute("aria-expanded", "false");
   createMenu({ anchor: button, items, label, onChoose: onSelect });
   return button;
+}
+
+/**
+ * Контекстное меню элемента: открывается правой кнопкой или клавишей меню, щелчок остаётся
+ * за элементом. `items` — массив или функция, которая строит пункты при открытии.
+ */
+export function contextMenu({ anchor, items, label, onSelect }) {
+  createMenu({ anchor, items, label, onChoose: onSelect, trigger: "context" });
+  return anchor;
 }
 
 /** Ползунок по токенам: дорожка, заливка, бегунок. `format` показывает значение рядом. */

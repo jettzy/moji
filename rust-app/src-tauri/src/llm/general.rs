@@ -308,7 +308,7 @@ pub fn parse_answer(answer: &str, segments: &[Segment]) -> (String, Vec<Hit>) {
             continue;
         }
         let s = &segments[i];
-        hits.push(Hit { start_ms: s.start_ms, end_ms: s.end_ms, text: desc, score: 1.0, speaker: s.speaker });
+        hits.push(Hit::of_segment(s, desc));
         if hits.len() == MAX_CITED {
             break;
         }
@@ -333,7 +333,7 @@ pub fn cited_hits(text: &str, segments: &[Segment]) -> Vec<Hit> {
             continue;
         }
         let s = &segments[i];
-        hits.push(Hit { start_ms: s.start_ms, end_ms: s.end_ms, text: s.text.clone(), score: 1.0, speaker: s.speaker });
+        hits.push(Hit::of_segment(s, s.text.clone()));
         if hits.len() == MAX_CITED {
             break;
         }
@@ -358,7 +358,7 @@ pub fn outline(segments: &[Segment]) -> (String, Vec<Hit>) {
         .iter()
         .map(|&i| {
             let s = &segments[i];
-            Hit { start_ms: s.start_ms, end_ms: s.end_ms, text: s.text.clone(), score: 1.0, speaker: s.speaker }
+            Hit::of_segment(s, s.text.clone())
         })
         .collect();
     let text = hits

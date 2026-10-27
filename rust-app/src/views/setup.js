@@ -12,6 +12,8 @@ import "../../../serega/serega-gentle/assets/waapi/serega-gentle.css";
 const ICON = { whisper: "musical-note", cuda: "microchip", diarize: "person", search: "magnifying-glass", llama: "chat-bubbles", llm: "sparkles" };
 
 const choiceKey = (choice) => JSON.stringify(choice);
+/** Вид компонента: `whisper` для `whisper:small`. */
+const kind = (id) => id.split(":")[0];
 
 /** Сколько можно не получать данных, прежде чем сказать об этом на экране. */
 const STALL_MS = 10_000;
@@ -102,7 +104,7 @@ export function mountSetup(root) {
 
     const el = h("label.setup-row" + (c.installed ? ".setup-row--done" : ""), null,
       box,
-      h("span.setup-row__icon", null, icon(c.installed ? "check-circle" : ICON[c.id] ?? "file", 20)),
+      h("span.setup-row__icon", null, icon(c.installed ? "check-circle" : ICON[kind(c.id)] ?? "file", 20)),
       h("span.setup-row__body", null,
         h("span.setup-row__title", null, c.title, c.required && !c.installed && h("span.chip.chip--blue", null, T.setup.required)),
         h("span.t-subtitle.muted", null, c.description),
@@ -120,7 +122,8 @@ export function mountSetup(root) {
     const status = get().setup;
     if (!status) return;
     if (!initialised) {
-      selected = new Set(status.components.filter((c) => !c.installed).map((c) => c.id));
+      // Другие модели Whisper предлагаются, но не отмечаются: они весят гигабайты и нужны не всем.
+      selected = new Set(status.components.filter((c) => !c.installed && (c.required || kind(c.id) !== "whisper")).map((c) => c.id));
       initialised = true;
     }
     rows.clear();

@@ -2,7 +2,7 @@
 
 import { h, clear, formatTime, formatDate, formatDuration, speakerColor, speakerName, emptyState } from "../ui.js";
 import { T } from "../strings.js";
-import { menuButton } from "../controls.js";
+import { contextMenu, menuButton } from "../controls.js";
 import { createTextSearch } from "./textsearch.js";
 import { icon } from "../icons.js";
 import { get, set } from "../state.js";
@@ -282,10 +282,24 @@ export function mountRecord(root) {
   };
   const refreshLabels = () => labels.forEach(({ n, el }) => { el.textContent = speakerName(n, names); });
 
+  // Говорящих размечает программа и может ошибиться (N2): метку можно переименовать или
+  // объединить с другой, реплику — отдать другому говорящему, разметку — пересчитать.
   function speakerTag(n) {
     const text = label(n, "span");
-    const tag = h("button.speaker-tag.t-subtitle", { type: "button", style: speakerStyle(n), title: T.record.renameSpeaker }, text);
-    tag.addEventListener("click", () => {
+    const tag = h("button.speaker-tag.t-subtitle", { type: "button", style: speakerStyle(n), title: T.record.renameSpeaker }, text, icon("chevron-down", 16));
+    menuButton({
+      button: tag,
+      label: T.record.speakerMenu(speakerName(n, names)),
+      items: () => [
+        { key: "rename", label: T.record.speakerRename },
+        ...speakerIds.filter((o) => o !== n).map((o) => ({ key: `merge:${o}`, label: T.record.speakerMerge(speakerName(o, names)), hint: T.record.speakerMergeHint })),
+      ],
+      onSelect: (key) => {
+        if (key === "rename") rename();
+        else actions.editSpeakers(meta.id, { kind: "merge", from: n, into: Number(key.split(":")[1]) });
+      },
+    });
+    const rename = () => {
       const input = h("input.speaker-tag__input.t-subtitle", { type: "text", maxlength: 60, value: names[n] ?? "", placeholder: speakerName(n), "aria-label": T.record.speakerName(speakerName(n)), style: speakerStyle(n) });
       let finished = false;
       const finish = async (save) => {
@@ -309,22 +323,61 @@ export function mountRecord(root) {
       tag.replaceWith(input);
       input.focus();
       input.select();
-    });
+    };
     return tag;
   }
+
+  /** Пересчёт разметки говорящих: автоматически или с известным числом людей. */
+  let redetecting = false;
+  const redetectBtn = menuButton({
+    button: h("button.btn.btn--small", { type: "button", title: T.record.redetectHint }, icon("arrow-rotate", 16), T.record.redetect),
+    label: T.record.redetectMenu,
+    items: () => [
+      { key: "auto", label: T.record.redetectAuto, hint: T.record.redetectHint },
+      ...[1, 2, 3, 4, 5, 6].map((k) => ({ key: String(k), label: T.record.redetectCount(k) })),
+    ],
+    onSelect: async (key) => {
+      if (redetecting) return;
+      redetecting = true;
+      redetectBtn.disabled = true;
+      redetectBtn.replaceChildren(icon("arrow-rotate", 16), T.record.redetecting);
+      await actions.rediarize(meta.id, key === "auto" ? null : Number(key));
+      // При успехе экран перерисуется с новой разметкой; при ошибке возвращаем кнопку.
+      redetecting = false;
+      redetectBtn.disabled = false;
+      redetectBtn.replaceChildren(icon("arrow-rotate", 16), T.record.redetect);
+    },
+  });
 
   // Показываем целые предложения с диапазоном времени, а не обрывки сегментов whisper.
   const sentences = groupSentences(segments);
   const textEls = sentences.map((seg) => h("span.seg__text", null, seg.text));
-  const rows = sentences.map((seg, i) =>
-    h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => player.playFrom(seg.start_ms) },
+  const rows = sentences.map((seg, i) => {
+    const row = h("button.seg", { type: "button", style: seg.speaker != null ? speakerStyle(seg.speaker) : "", onclick: () => player.playFrom(seg.start_ms) },
       h("span.seg__time.t-subtitle", null, `${formatTime(seg.start_ms)}–${formatTime(seg.end_ms)}`),
       h("span", null,
         seg.speaker != null && label(seg.speaker),
         textEls[i],
       ),
-    ),
-  );
+    );
+    if (speakerIds.length) {
+      contextMenu({
+        anchor: row,
+        label: T.record.assignMenu,
+        items: () => [
+          ...speakerIds.filter((o) => o !== seg.speaker).map((o) => ({ key: String(o), label: speakerName(o, names), hint: T.record.assignHint })),
+          { key: "new", label: T.record.assignNew, hint: T.record.assignHint },
+        ],
+        onSelect: (key) => actions.editSpeakers(meta.id, {
+          kind: "assign",
+          start_ms: seg.start_ms,
+          end_ms: seg.end_ms,
+          speaker: key === "new" ? Math.max(...speakerIds) + 1 : Number(key),
+        }),
+      });
+    }
+    return row;
+  });
 
   let activeIndex = -1;
   const player = createPlayer({
@@ -375,7 +428,8 @@ export function mountRecord(root) {
           // Шапка остаётся на виду при прокрутке: в узком окне прокручивается вся страница.
           h("div.text-head", null,
             h("div.section-title.section-title--search", null, h("h2.t-title-20", null, T.record.textTitle), search.el),
-            speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag)) : null,
+            speakerIds.length ? h("div.speakers", null, speakerIds.map(speakerTag), redetectBtn) : null,
+            speakerIds.length ? h("p.speakers__hint.t-subtitle.muted", null, T.record.speakersHint) : null,
           ),
           transcriptEl,
           toTop,

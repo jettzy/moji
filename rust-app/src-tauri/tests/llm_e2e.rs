@@ -78,7 +78,7 @@ fn real_install_download_start_and_answer() {
     let model_path = resolve(&choice, &models, default_ollama_dir().as_deref()).unwrap();
     println!("файл модели: {}", model_path.display());
 
-    let cfg = ServerConfig { model: model_path, ctx_size: 4096, log_dir: base.join("logs") };
+    let cfg = ServerConfig { model: model_path, ctx_size: 4096, log_dir: base.join("logs"), cuda_dir: None };
     let t = Instant::now();
     let (server, build) =
         LlamaServer::start_by_device(&llama, mode, &cfg, Duration::from_secs(300)).unwrap();
@@ -101,7 +101,7 @@ fn real_install_download_start_and_answer() {
     ] {
         let hits = index.search(question, 3, None, &HashMap::new());
         let t = Instant::now();
-        let a = answer(question, &hits, Some(&client));
+        let a = answer(question, &hits, Some(&client), &[]);
         println!("\nВопрос: {question}\nОтвет ({:?}, {:.1} с): {}", a.source, t.elapsed().as_secs_f32(), a.text);
         assert_eq!(a.source, Source::Llm, "модель не ответила: {:?}", a.llm_error);
         assert!(!a.text.is_empty());

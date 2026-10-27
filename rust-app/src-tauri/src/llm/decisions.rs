@@ -240,7 +240,7 @@ pub fn verify_decisions(body: &str, segments: &[Segment]) -> (String, Vec<Hit>) 
                 // Время из пункта убирается: место записи доступно по кнопке под ответом.
                 out.push(if item { format!("• {text}") } else { text.clone() });
                 if !hits.iter().any(|h| h.start_ms == s.start_ms) {
-                    hits.push(Hit { start_ms: s.start_ms, end_ms: s.end_ms, text, score: 1.0, speaker: s.speaker });
+                    hits.push(Hit::of_segment(s, text));
                 }
                 if in_block {
                     if let Some((_, kept)) = block.as_mut() {

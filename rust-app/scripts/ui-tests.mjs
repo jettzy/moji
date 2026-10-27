@@ -87,11 +87,49 @@ test("запись: имя говорящего меняется на месте
   const before = await text(page, ".player__time");
   check(before !== "0:00", `позиция плеера не сдвинулась: ${before}`);
   await page.click("button.speaker-tag");
+  await clickText(page, ".menu__item", "Переименовать");
+  await page.waitForSelector(".speaker-tag__input");
   await page.keyboard.type("Анна");
   await page.keyboard.press("Enter");
   await until(page, () => document.querySelector("button.speaker-tag")?.textContent.trim() === "Анна", "новое имя в метке");
   check((await page.$$eval(".seg__who", (els) => els.some((e) => e.textContent === "Анна"))), "имя не попало в текст");
   check((await text(page, ".player__time")) === before, "плеер сбросился при переименовании");
+});
+
+test("говорящие: объединение двоих, смена говорящего у реплики, имя сохраняется", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const tags = () => page.$$eval("button.speaker-tag", (els) => els.map((e) => e.textContent.trim()));
+  check((await tags()).length === 3, `меток: ${await tags()}`);
+  check(/может ошибаться/.test(await text(page, ".speakers__hint")), "нет подсказки, что разметка может ошибаться");
+  // Даём имя третьему и объявляем его тем же человеком, что второй: имя переезжает.
+  await (await page.$$("button.speaker-tag"))[2].click();
+  await clickText(page, ".menu__item", "Переименовать");
+  await page.waitForSelector(".speaker-tag__input");
+  await page.keyboard.type("Игорь");
+  await page.keyboard.press("Enter");
+  await until(page, () => document.querySelectorAll("button.speaker-tag")[2]?.textContent.trim() === "Игорь", "имя третьего");
+  await (await page.$$("button.speaker-tag"))[2].click();
+  await clickText(page, ".menu__item", "Это Говорящий 2");
+  await until(page, () => document.querySelectorAll("button.speaker-tag").length === 2, "два говорящих после объединения");
+  check((await tags())[1] === "Игорь", `имя после объединения: ${await tags()}`);
+  check(/Говорящих: 2/.test(await text(page, ".record-head__meta")), "счётчик говорящих не обновился");
+  // Правая кнопка по первой реплике: её сказал новый человек.
+  const first = await page.$(".seg");
+  await first.click({ button: "right" });
+  await clickText(page, ".menu__item", "Новый говорящий");
+  await until(page, () => document.querySelectorAll("button.speaker-tag").length === 3, "новый говорящий");
+  check((await page.$eval(".seg .seg__who", (e) => e.textContent)) === "Говорящий 1", "первая реплика не у первого говорящего");
+});
+
+test("говорящие: определить заново с известным числом людей", async (page) => {
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  await clickText(page, ".speakers .btn", "Определить заново");
+  await clickText(page, ".menu__item", "2 человека");
+  await until(page, () => /Определяю/.test(document.querySelector(".speakers .btn")?.textContent ?? ""), "кнопка показывает ход");
+  await until(page, () => document.querySelectorAll("button.speaker-tag").length === 2, "два говорящих", 8000);
+  await until(page, () => /говорящих: 2/.test(document.querySelector(".notice")?.textContent ?? ""), "уведомление о готовности");
 });
 
 test("запись: поиск по тексту подсвечивает, считает, переходит и очищается", async (page) => {
@@ -219,7 +257,39 @@ test("настройки: список выбирается с клавиату�
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await until(page, () => document.querySelector(".saved--show") !== null, "отметка «Сохранено»");
-  await until(page, () => document.querySelector(".settings .dropdown__text")?.textContent === "Medium", "выбранная модель в списке");
+  await until(page, () => document.querySelector(".settings .dropdown__text")?.textContent === "Английский", "выбранный язык в списке");
+});
+
+test("настройки: несколько моделей Whisper отмечаются и скачиваются прямо в настройках", async (page) => {
+  await openSettings(page);
+  await until(page, () => document.querySelectorAll(".model").length === 3, "три модели в списке");
+  // Выбранная small не скачана: она отмечена сама, и есть предупреждение.
+  await until(page, () => /не скачана/.test(document.querySelector(".models__warn")?.textContent ?? ""), "предупреждение про нескачанную модель");
+  const marked = () => page.$$eval(".model .check", (els) => els.map((e) => e.checked));
+  check(JSON.stringify(await marked()) === "[true,false,false]", `отмечено: ${await marked()}`);
+  // Отмечаем вторую модель: кнопка показывает число и общий размер.
+  await page.click('.model .check[aria-label="Скачать модель Large v3"]');
+  await until(page, () => /Скачать 2\sмодели/.test(document.querySelector(".models__footer .btn--primary")?.textContent ?? ""), "кнопка «Скачать 2 модели»");
+  // Выбор другой модели сохраняется и отмечает её для скачивания.
+  await page.click('.model__pick[aria-checked="false"]');
+  await until(page, () => document.querySelector(".saved--show") !== null, "отметка «Сохранено»");
+  await until(page, () => /Скачать 3\sмодели/.test(document.querySelector(".models__footer .btn--primary")?.textContent ?? ""), "выбранная модель добавилась к скачиванию");
+  // Снимаем одну отметку и скачиваем две.
+  await page.click('.model .check[aria-label="Скачать модель Large v3"]');
+  await clickText(page, ".models__footer .btn", "Скачать");
+  await until(page, () => document.querySelector(".model--active .progress") !== null, "ход скачивания в строке модели", 8000);
+  await until(page, () => document.querySelectorAll(".model .chip--green").length === 2, "две модели скачаны", 40000);
+  await until(page, () => !document.querySelector(".models__warn"), "предупреждение исчезло");
+  check((await count(page, '.model .check')) === 1, "у скачанных моделей не должно быть отметки");
+});
+
+test("подготовка: модели Whisper предлагаются по отдельности, отмечена только выбранная", async (page) => {
+  await page.goto(`${base}?theme=light`, { waitUntil: "networkidle0" });
+  await page.waitForSelector(".setup-row");
+  const rows = await page.$$eval(".setup-row", (els) => els.map((e) => [e.querySelector(".setup-row__title").textContent, e.querySelector(".check").checked]));
+  const whisper = rows.filter(([t]) => t.includes("Whisper"));
+  check(whisper.length === 3, `строк Whisper: ${whisper.length}`);
+  check(whisper[0][0].includes("small") && whisper[0][1] && !whisper[1][1] && !whisper[2][1], `отметки: ${JSON.stringify(whisper)}`);
 });
 
 test("настройки: хранилище — удаление модели с подтверждением", async (page) => {

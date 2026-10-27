@@ -22,6 +22,14 @@ const MIN_HIT_MS: u64 = 8_000;
 /// Запас по краям результата для прослушивания.
 const PAD_MS: u64 = 300;
 
+/// Ответ собеседника должен начаться не дальше этого от конца найденного отрезка.
+const ANSWER_WAIT_MS: u64 = 30_000;
+/// Сколько ответа брать от его начала: на живой встрече ответ на вопрос шёл несколько минут,
+/// модели хватает начала (N3).
+const ANSWER_MS: u64 = 75_000;
+/// Без разметки говорящих не видно, где кончается ответ: берём столько речи после отрезка.
+const FOLLOW_UNLABELED_MS: u64 = 45_000;
+
 /// Найденный отрезок записи.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Hit {
@@ -31,6 +39,40 @@ pub struct Hit {
     pub score: f32,
     /// Говорящий, если весь результат принадлежит одному.
     pub speaker: Option<u32>,
+    /// Реплики вокруг отрезка для языковой модели: найденное и ответ на него, если в
+    /// отрезке вопрос, а отвечают следующей репликой (N3). Пусто — хватает `text`.
+    #[serde(skip)]
+    pub context: Vec<Line>,
+}
+
+impl Hit {
+    /// Отрезок одного сегмента без окружения.
+    pub fn of_segment(s: &Segment, text: String) -> Self {
+        Self { start_ms: s.start_ms, end_ms: s.end_ms, text, score: 1.0, speaker: s.speaker, context: Vec::new() }
+    }
+}
+
+/// Реплика одного говорящего в окружении найденного отрезка.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub start_ms: u64,
+    pub speaker: Option<u32>,
+    pub text: String,
+}
+
+/// Склеивает подряд идущие сегменты одного говорящего в реплики.
+pub fn lines(segments: &[Segment]) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    for s in segments {
+        match out.last_mut() {
+            Some(l) if l.speaker == s.speaker => {
+                l.text.push(' ');
+                l.text.push_str(s.text.trim());
+            }
+            _ => out.push(Line { start_ms: s.start_ms, speaker: s.speaker, text: s.text.trim().to_string() }),
+        }
+    }
+    out
 }
 
 /// Индекс одной записи: сегменты, окна, BM25 и (необязательно) эмбеддинги.
@@ -184,18 +226,50 @@ impl SearchIndex {
         let chosen: Vec<&Segment> = usable.iter().map(|&p| &part[p]).collect();
         if chosen.is_empty() {
             let c = &self.chunks[i];
-            return Hit { start_ms: c.start_ms, end_ms: c.end_ms, text: c.text.clone(), score, speaker };
+            return Hit { start_ms: c.start_ms, end_ms: c.end_ms, text: c.text.clone(), score, speaker, context: Vec::new() };
         }
         let seg = &chosen[lo..=hi];
         let first_speaker = seg[0].speaker;
         let one_speaker = seg.iter().all(|s| s.speaker == first_speaker);
+        let from = self.chunks[i].seg_from;
+        // Вопрос про конкретного говорящего: нужны только его реплики, окружение не добавляем.
+        let context = if speaker.is_none() { self.context(from + usable[lo], from + usable[hi]) } else { Vec::new() };
         Hit {
             start_ms: seg[0].start_ms.saturating_sub(PAD_MS),
             end_ms: seg[seg.len() - 1].end_ms + PAD_MS,
             text: seg.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "),
             score,
             speaker: if one_speaker { first_speaker } else { None },
+            context,
         }
+    }
+
+    /// Окружение отрезка `[first, last]` (номера сегментов): реплика перед ним и всё, что
+    /// идёт после, пока не закончится ответ. Ответ — реплики других говорящих: собираем их,
+    /// пока снова не заговорит тот, кем кончается отрезок. Ответ должен начаться в пределах
+    /// `ANSWER_WAIT_MS` и берётся не длиннее `ANSWER_MS`. Без разметки говорящих берём
+    /// `FOLLOW_UNLABELED_MS` речи после отрезка.
+    fn context(&self, first: usize, last: usize) -> Vec<Line> {
+        let segs = &self.segments;
+        let asker = segs[last].speaker;
+        let end = segs[last].end_ms;
+        let mut limit = end + if asker.is_some() { ANSWER_WAIT_MS } else { FOLLOW_UNLABELED_MS };
+        let mut to = last + 1;
+        let mut answered = false;
+        while to < segs.len() && segs[to].start_ms <= limit {
+            match segs[to].speaker {
+                Some(s) if Some(s) != asker && asker.is_some() => {
+                    if !answered {
+                        limit = segs[to].start_ms + ANSWER_MS;
+                    }
+                    answered = true;
+                }
+                Some(_) if answered => break,
+                _ => {}
+            }
+            to += 1;
+        }
+        lines(&segs[first.saturating_sub(1)..to])
     }
 }
 
@@ -386,6 +460,72 @@ mod tests {
         assert!(ok.has_embeddings());
         // Без эмбеддера смысловая часть пропускается.
         assert!(!ok.search("бюджет", 1, None, &no_names()).is_empty());
+    }
+
+    /// Вопрос звучит в одной реплике, ответ другого говорящего — в следующих (N3).
+    fn question_and_answer() -> Vec<Segment> {
+        vec![
+            seg(0, 3_000, "чтобы потом вернуться к диалогу.", Some(0)),
+            seg(4_000, 12_600, "Так, по поводу, какие преимущества дает эта связка для клиентов.", Some(0)),
+            seg(12_600, 21_000, "Вот в целом какие-то особенности, какие-то отличия.", Some(0)),
+            seg(35_000, 43_500, "Окей. Смотри, установка этих двух продуктов", Some(1)),
+            seg(43_500, 57_000, "дает заказчику единое окно поддержки и мониторинг всего оборудования.", Some(1)),
+            seg(57_000, 64_000, "И это отечественный продукт из реестра.", Some(1)),
+            seg(64_000, 70_000, "Понял, спасибо. Следующий вопрос про сроки поставки.", Some(0)),
+            seg(70_000, 80_000, "Сроки поставки обсудим отдельно в пятницу.", Some(1)),
+        ]
+    }
+
+    #[test]
+    fn context_of_a_question_includes_the_answer_of_the_other_speaker() {
+        let idx = SearchIndex::new(question_and_answer());
+        let h = &idx.search("какие преимущества у связки?", 1, None, &no_names())[0];
+        assert!(h.text.contains("преимущества"), "{h:?}");
+        let ctx: Vec<_> = h.context.iter().map(|l| (l.speaker, l.text.as_str())).collect();
+        // Перед отрезком — предыдущая реплика, после — весь ответ говорящего 1 до возвращения спрашивающего.
+        assert_eq!(ctx.first().unwrap().0, Some(0));
+        let answer = h.context.iter().find(|l| l.speaker == Some(1)).expect("ответ в окружении");
+        assert!(answer.text.contains("единое окно") && answer.text.contains("реестра"), "{ctx:?}");
+        assert!(!h.context.iter().any(|l| l.text.contains("пятницу") || l.text.contains("Понял")), "{ctx:?}");
+    }
+
+    #[test]
+    fn long_answer_is_taken_from_its_start_not_from_the_question() {
+        // Вопрос до 12 с, спрашивающий договаривает до 30 с, ответ идёт с 30 до 200 с.
+        let mut segs = vec![
+            seg(0, 12_000, "какие преимущества дает эта связка", Some(0)),
+            seg(12_000, 30_000, "ну в таком духе", Some(0)),
+        ];
+        segs.extend((0..17).map(|k| seg(30_000 + k * 10_000, 40_000 + k * 10_000, &format!("ответ{k}"), Some(1))));
+        let idx = SearchIndex::new(segs);
+        let h = &idx.search("преимущества связки", 1, None, &no_names())[0];
+        let answer = h.context.iter().find(|l| l.speaker == Some(1)).expect("ответ");
+        // Ответ начался на 30 с: берём до 30 + 75 = 105 с, то есть реплики с 30 по 100 с.
+        assert!(answer.text.contains("ответ7") && !answer.text.contains("ответ8"), "{}", answer.text);
+    }
+
+    #[test]
+    fn context_without_speakers_takes_speech_after_the_hit() {
+        let segs: Vec<Segment> = question_and_answer().into_iter().map(|s| Segment { speaker: None, ..s }).collect();
+        let idx = SearchIndex::new(segs);
+        let h = &idx.search("какие преимущества у связки?", 1, None, &no_names())[0];
+        assert_eq!(h.context.len(), 1, "без разметки — одна реплика");
+        assert!(h.context[0].text.contains("единое окно"), "{:?}", h.context);
+        assert!(!h.context[0].text.contains("пятницу"));
+    }
+
+    #[test]
+    fn speaker_question_has_no_context() {
+        let idx = SearchIndex::new(question_and_answer());
+        let h = idx.search("что говорящий 2 сказал про реестр", 1, None, &no_names());
+        assert!(h.iter().all(|h| h.context.is_empty() && h.speaker == Some(1)), "{h:?}");
+    }
+
+    #[test]
+    fn lines_join_consecutive_segments_of_one_speaker() {
+        let l = lines(&[seg(0, 1, " а ", Some(0)), seg(1, 2, "б", Some(0)), seg(2, 3, "в", Some(1)), seg(3, 4, "г", None)]);
+        let got: Vec<_> = l.iter().map(|l| (l.start_ms, l.speaker, l.text.as_str())).collect();
+        assert_eq!(got, vec![(0, Some(0), "а б"), (2, Some(1), "в"), (3, None, "г")]);
     }
 
     #[test]

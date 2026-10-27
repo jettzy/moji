@@ -178,6 +178,28 @@ export const actions = {
     });
   },
 
+  /**
+   * Правит говорящих: `{ kind: "merge", from, into }` или `{ kind: "assign", start_ms, end_ms, speaker }`.
+   * Экран записи перерисовывается с новой разметкой.
+   */
+  editSpeakers(id, edit) {
+    return guard(async () => {
+      const record = await api.editSpeakers(id, edit);
+      if (get().selectedId === id) set({ current: record });
+      await refreshList();
+    });
+  },
+
+  /** Определяет говорящих заново (`speakers` — точное число или `null`). Долго: звук читается заново. */
+  rediarize(id, speakers) {
+    return guard(async () => {
+      const record = await api.rediarize(id, speakers);
+      if (get().selectedId === id) set({ current: record });
+      await refreshList();
+      notify(T.record.redetected(record.meta.speakers ?? 0));
+    });
+  },
+
   /** Сохраняет расшифровку в файл `.txt` или `.srt` через диалог «Сохранить как». */
   exportAs(id, format, name) {
     return guard(async () => {

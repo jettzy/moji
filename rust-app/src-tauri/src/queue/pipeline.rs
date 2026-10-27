@@ -54,7 +54,7 @@ impl Pipeline {
             let path = spec.path_in(&self.storage.models_dir());
             if !path.is_file() {
                 return Err(JobError::Failed(format!(
-                    "модель whisper {model} не скачана: откройте «Настройки», раздел «Модели и компоненты»"
+                    "модель whisper {model} не скачана: скачайте её в «Настройках», раздел «Расшифровка», и нажмите «Повторить»"
                 )));
             }
             self.loaded = None; // освободить память прежней модели до загрузки новой

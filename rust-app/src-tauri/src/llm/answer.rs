@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use super::client::{ChatClient, ClientError, Message};
+use crate::export::speaker_label;
 use crate::search::bm25::tokenize;
 use crate::search::index::Hit;
 
@@ -37,21 +38,38 @@ pub fn format_time(ms: u64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-/// Сообщения для модели: фрагменты расшифровки с метками времени и вопрос.
-pub fn build_messages(question: &str, hits: &[Hit]) -> Vec<Message> {
+/// Строка фрагмента: «[м:сс] Имя: текст» или «[м:сс] текст» без говорящего.
+fn line(start_ms: u64, speaker: Option<u32>, text: &str, names: &[String]) -> String {
+    match speaker {
+        Some(s) => format!("[{}] {}: {}", format_time(start_ms), speaker_label(s, names), text),
+        None => format!("[{}] {}", format_time(start_ms), text),
+    }
+}
+
+/// Сообщения для модели: фрагменты расшифровки с метками времени и вопрос. Фрагмент с
+/// окружением (`Hit::context`) идёт репликами: так модель видит и вопрос, и ответ на него.
+/// `names` — имена говорящих, заданные пользователем.
+pub fn build_messages(question: &str, hits: &[Hit], names: &[String]) -> Vec<Message> {
     let context = hits
         .iter()
-        .map(|h| match h.speaker {
-            Some(s) => format!("[{}] Говорящий {}: {}", format_time(h.start_ms), s + 1, h.text),
-            None => format!("[{}] {}", format_time(h.start_ms), h.text),
+        .map(|h| {
+            if h.context.is_empty() {
+                line(h.start_ms, h.speaker, &h.text, names)
+            } else {
+                h.context.iter().map(|l| line(l.start_ms, l.speaker, &l.text, names)).collect::<Vec<_>>().join("\n")
+            }
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n\n");
     vec![
         Message::system(
             "Ты помощник, который отвечает на вопросы по расшифровке записи. \
              Отвечай по-русски, коротко (1–3 предложения), только по приведённым фрагментам. \
-             Если ответа в них нет, так и скажи.",
+             Если в фрагменте звучит вопрос, ответом обычно служат следующие за ним реплики собеседника. \
+             Расшифровка сделана автоматически: названия, имена и термины в ней и в вопросе могут быть \
+             записаны по-разному (латиницей и кириллицей, на слух, с ошибками) или названы иначе. \
+             Если фрагменты отвечают на вопрос хотя бы частично, ответь по ним и коротко оговори, как понял название. \
+             Говори, что ответа нет, только если фрагменты вообще не о том.",
         ),
         Message::user(format!("Фрагменты:\n{context}\n\nВопрос: {question}")),
     ]
@@ -100,13 +118,13 @@ pub fn extractive_answer(question: &str, hits: &[Hit]) -> String {
 
 /// Отвечает на вопрос. С `client` сначала спрашивает модель; если она недоступна или
 /// вернула ошибку, ответ собирается из найденных фраз, а причина попадает в `llm_error`.
-pub fn answer(question: &str, hits: &[Hit], client: Option<&ChatClient>) -> Answer {
+pub fn answer(question: &str, hits: &[Hit], client: Option<&ChatClient>, names: &[String]) -> Answer {
     if hits.is_empty() {
         return Answer { text: NOT_FOUND.to_string(), source: Source::Extractive, llm_error: None };
     }
     let mut llm_error = None;
     if let Some(client) = client {
-        match client.complete(&build_messages(question, hits), MAX_ANSWER_TOKENS) {
+        match client.complete(&build_messages(question, hits, names), MAX_ANSWER_TOKENS) {
             Ok(text) if !text.is_empty() => {
                 return Answer { text, source: Source::Llm, llm_error: None };
             }
@@ -128,7 +146,19 @@ mod tests {
     use std::time::Duration;
 
     fn hit(start_ms: u64, text: &str, speaker: Option<u32>) -> Hit {
-        Hit { start_ms, end_ms: start_ms + 10_000, text: text.into(), score: 1.0, speaker }
+        Hit { start_ms, end_ms: start_ms + 10_000, text: text.into(), score: 1.0, speaker, context: Vec::new() }
+    }
+
+    #[test]
+    fn context_is_sent_line_by_line_with_names() {
+        use crate::search::index::Line;
+        let mut h = hit(4_000, "какие преимущества дает эта связка", Some(0));
+        h.context = vec![
+            Line { start_ms: 4_000, speaker: Some(0), text: "какие преимущества дает эта связка".into() },
+            Line { start_ms: 35_000, speaker: Some(1), text: "единое окно поддержки".into() },
+        ];
+        let m = build_messages("преимущества?", &[h], &["Никита".into()]);
+        assert!(m[1].content.contains("[0:04] Никита: какие преимущества дает эта связка\n[0:35] Говорящий 2: единое окно поддержки"), "{}", m[1].content);
     }
 
     fn client(url: &str) -> ChatClient {
@@ -144,7 +174,7 @@ mod tests {
 
     #[test]
     fn prompt_contains_fragments_times_speakers_and_question() {
-        let m = build_messages("Сколько стоит?", &[hit(65_000, "Это стоит сто рублей.", Some(1)), hit(5000, "Без говорящего.", None)]);
+        let m = build_messages("Сколько стоит?", &[hit(65_000, "Это стоит сто рублей.", Some(1)), hit(5000, "Без говорящего.", None)], &[]);
         assert_eq!(m[0].role, "system");
         assert!(m[1].content.contains("[1:05] Говорящий 2: Это стоит сто рублей."));
         assert!(m[1].content.contains("[0:05] Без говорящего."));
@@ -178,21 +208,21 @@ mod tests {
     #[test]
     fn no_hits_means_not_found_without_asking_the_model() {
         let (url, count) = serve(vec![Reply::ok_chat("не должно быть вызвано")]);
-        let a = answer("вопрос", &[], Some(&client(&url)));
+        let a = answer("вопрос", &[], Some(&client(&url)), &[]);
         assert_eq!((a.text.as_str(), a.source), (NOT_FOUND, Source::Extractive));
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]
     fn without_client_answer_comes_from_phrases() {
-        let a = answer("Какой бюджет?", &[hit(0, "Бюджет миллион рублей.", None)], None);
+        let a = answer("Какой бюджет?", &[hit(0, "Бюджет миллион рублей.", None)], None, &[]);
         assert_eq!((a.text.as_str(), a.source, a.llm_error), ("Бюджет миллион рублей.", Source::Extractive, None));
     }
 
     #[test]
     fn model_answer_is_used_when_available() {
         let (url, _) = serve(vec![Reply::ok_chat("Миллион рублей.")]);
-        let a = answer("Какой бюджет?", &[hit(0, "Бюджет миллион рублей.", None)], Some(&client(&url)));
+        let a = answer("Какой бюджет?", &[hit(0, "Бюджет миллион рублей.", None)], Some(&client(&url)), &[]);
         assert_eq!((a.text.as_str(), a.source, a.llm_error), ("Миллион рублей.", Source::Llm, None));
     }
 
@@ -200,17 +230,17 @@ mod tests {
     fn falls_back_to_phrases_when_model_times_out_or_fails() {
         let hits = [hit(0, "Бюджет миллион рублей.", None)];
         let (url, _) = serve(vec![Reply::ok_chat("поздно").slow(Duration::from_millis(1500))]);
-        let a = answer("Какой бюджет?", &hits, Some(&client(&url)));
+        let a = answer("Какой бюджет?", &hits, Some(&client(&url)), &[]);
         assert_eq!((a.text.as_str(), a.source), ("Бюджет миллион рублей.", Source::Extractive));
         assert!(a.llm_error.unwrap().contains("не ответила"));
 
         let (url, _) = serve(vec![Reply::status("500 Internal Server Error", "сбой")]);
-        let a = answer("Какой бюджет?", &hits, Some(&client(&url)));
+        let a = answer("Какой бюджет?", &hits, Some(&client(&url)), &[]);
         assert_eq!(a.source, Source::Extractive);
         assert!(a.llm_error.unwrap().contains("500"));
 
         let (url, _) = serve(vec![Reply::ok_chat("   ")]);
-        let a = answer("Какой бюджет?", &hits, Some(&client(&url)));
+        let a = answer("Какой бюджет?", &hits, Some(&client(&url)), &[]);
         assert!(a.llm_error.unwrap().contains("пустой"));
     }
 }

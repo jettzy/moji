@@ -11,6 +11,7 @@ use sherpa_onnx::{
     SpeakerEmbeddingExtractorConfig,
 };
 
+use crate::diarize::models::{EMBEDDING, SEGMENTATION};
 use crate::transcribe::whisper::{Segment, Transcript};
 
 /// Реплика одного говорящего. Номера говорящих с нуля, их присваивает sherpa-onnx
@@ -192,7 +193,6 @@ pub fn label_speakers(
     if !crate::diarize::models::all_installed(models_dir) {
         return Err(DiarizeError::ModelsMissing);
     }
-    use crate::diarize::models::{EMBEDDING, SEGMENTATION};
     let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(2).min(4);
     let diarizer = Diarizer::new(
         &SEGMENTATION.path_in(models_dir),
@@ -201,8 +201,145 @@ pub fn label_speakers(
         settings.threshold,
         threads,
     )?;
-    let turns = diarizer.diarize(samples)?;
+    let mut turns = diarizer.diarize(samples)?;
+    if settings.speakers == Speakers::Auto {
+        // Кластеризация sherpa-onnx иногда делит один голос на двух «говорящих» (интонация,
+        // громкость): сверяем голоса целиком и объединяем похожие.
+        match VoiceComparer::new(&EMBEDDING.path_in(models_dir), threads) {
+            Ok(cmp) => turns = merge_similar_speakers(&turns, &cmp.voices(samples, &turns), MERGE_SIMILARITY),
+            Err(e) => tracing::warn!("сверка голосов пропущена: {e}"),
+        }
+    }
     Ok(Some(apply_speakers(transcript, &turns)))
+}
+
+/// Голоса со сходством выше этого считаются одним человеком. Замер на встрече двух человек
+/// на 23 минуты (N2, `real_voice_similarity`): sherpa-onnx дала трёх говорящих, у двух
+/// «половин» одного рассказчика сходство 0,92, у разных людей 0,33–0,38. Порог посередине.
+pub const MERGE_SIMILARITY: f32 = 0.65;
+/// Сколько звука каждого говорящего брать для отпечатка голоса: самые длинные реплики.
+const VOICE_SAMPLE_MS: u64 = 60_000;
+/// Реплики короче не берутся в отпечаток: в них мало голоса и много чужих краёв.
+const VOICE_MIN_TURN_MS: u64 = 1_500;
+
+/// Отпечатки голосов по репликам: модель эмбеддингов говорящего (та же, что у диаризации).
+pub struct VoiceComparer {
+    extractor: sherpa_onnx::SpeakerEmbeddingExtractor,
+}
+
+impl VoiceComparer {
+    pub fn new(embedding: &Path, threads: i32) -> Result<Self, DiarizeError> {
+        let model = embedding.to_str().ok_or_else(|| DiarizeError::Init("путь не UTF-8".into()))?;
+        let extractor = sherpa_onnx::SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
+            model: Some(model.to_string()),
+            num_threads: threads,
+            ..Default::default()
+        })
+        .ok_or_else(|| DiarizeError::Init("модель голосов не загрузилась".into()))?;
+        Ok(Self { extractor })
+    }
+
+    /// Нормированный отпечаток куска звука или `None`, если звука мало.
+    fn embed(&self, samples: &[f32]) -> Option<Vec<f32>> {
+        let stream = self.extractor.create_stream()?;
+        stream.accept_waveform(crate::audio::SAMPLE_RATE as i32, samples);
+        stream.input_finished();
+        if !self.extractor.is_ready(&stream) {
+            return None;
+        }
+        self.extractor.compute(&stream).map(normalize)
+    }
+
+    /// Средний отпечаток голоса каждого говорящего по его самым длинным репликам.
+    /// Говорящий без пригодных реплик в ответ не попадает.
+    pub fn voices(&self, samples: &[f32], turns: &[SpeakerTurn]) -> Vec<Voice> {
+        let rate = crate::audio::SAMPLE_RATE as u64;
+        let mut speakers: Vec<u32> = turns.iter().map(|t| t.speaker).collect();
+        speakers.sort_unstable();
+        speakers.dedup();
+        let mut out = Vec::new();
+        for sp in speakers {
+            let mut own: Vec<&SpeakerTurn> =
+                turns.iter().filter(|t| t.speaker == sp && t.end_ms - t.start_ms >= VOICE_MIN_TURN_MS).collect();
+            own.sort_by_key(|t| std::cmp::Reverse(t.end_ms - t.start_ms));
+            let mut sum: Vec<f32> = Vec::new();
+            let mut used = 0;
+            for t in own {
+                if used >= VOICE_SAMPLE_MS {
+                    break;
+                }
+                let from = (t.start_ms * rate / 1000) as usize;
+                let to = ((t.end_ms * rate / 1000) as usize).min(samples.len());
+                let Some(e) = samples.get(from..to).and_then(|s| self.embed(s)) else { continue };
+                if sum.is_empty() {
+                    sum = vec![0.0; e.len()];
+                }
+                // Вес реплики — её длина: в длинной голос слышен надёжнее.
+                let w = (t.end_ms - t.start_ms) as f32;
+                sum.iter_mut().zip(&e).for_each(|(s, x)| *s += w * x);
+                used += t.end_ms - t.start_ms;
+            }
+            if !sum.is_empty() {
+                out.push(Voice { speaker: sp, embedding: normalize(sum), speech_ms: used });
+            }
+        }
+        out
+    }
+}
+
+/// Отпечаток голоса одного говорящего.
+#[derive(Debug, Clone)]
+pub struct Voice {
+    pub speaker: u32,
+    pub embedding: Vec<f32>,
+    /// Сколько звука вошло в отпечаток.
+    pub speech_ms: u64,
+}
+
+fn normalize(mut v: Vec<f32>) -> Vec<f32> {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        v.iter_mut().for_each(|x| *x /= n);
+    }
+    v
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Объединяет говорящих с похожими голосами: пока есть пара со сходством выше `threshold`,
+/// самая похожая пара сливается в того, кого слышно дольше. Возвращает реплики с новыми номерами.
+pub fn merge_similar_speakers(turns: &[SpeakerTurn], voices: &[Voice], threshold: f32) -> Vec<SpeakerTurn> {
+    let mut groups: Vec<Voice> = voices.to_vec();
+    let mut renamed: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    loop {
+        let mut best: Option<(f32, usize, usize)> = None;
+        for i in 0..groups.len() {
+            for j in i + 1..groups.len() {
+                let s = cosine(&groups[i].embedding, &groups[j].embedding);
+                if s > threshold && best.is_none_or(|(b, _, _)| s > b) {
+                    best = Some((s, i, j));
+                }
+            }
+        }
+        let Some((_, i, j)) = best else { break };
+        let (keep, gone) = if groups[i].speech_ms >= groups[j].speech_ms { (i, j) } else { (j, i) };
+        let (a, b) = (groups[keep].clone(), groups[gone].clone());
+        let (wa, wb) = (a.speech_ms as f32, b.speech_ms as f32);
+        groups[keep].embedding =
+            normalize(a.embedding.iter().zip(&b.embedding).map(|(x, y)| wa * x + wb * y).collect());
+        groups[keep].speech_ms += b.speech_ms;
+        renamed.insert(b.speaker, a.speaker);
+        groups.remove(gone);
+    }
+    let resolve = |mut s: u32| {
+        while let Some(&n) = renamed.get(&s) {
+            s = n;
+        }
+        s
+    };
+    turns.iter().map(|t| SpeakerTurn { speaker: resolve(t.speaker), ..*t }).collect()
 }
 
 /// Куски короче этого не считаются отдельной репликой (шум, «угу», ошибка границы).
@@ -231,6 +368,28 @@ pub fn apply_speakers(transcript: &mut Transcript, turns: &[SpeakerTurn]) -> u32
         }
     }
     order.len() as u32
+}
+
+/// Перенумеровывает говорящих по порядку появления (0, 1, …), например после того, как
+/// пользователь объединил двоих, и переносит имена на новые номера. Возвращает число
+/// говорящих и имена (`names[i]` — имя говорящего `i`, пустые хвосты отброшены).
+pub fn renumber(segments: &mut [Segment], names: &[String]) -> (u32, Vec<String>) {
+    let mut order: Vec<u32> = Vec::new();
+    for seg in segments.iter_mut() {
+        if let Some(old) = seg.speaker {
+            let n = order.iter().position(|&o| o == old).unwrap_or_else(|| {
+                order.push(old);
+                order.len() - 1
+            });
+            seg.speaker = Some(n as u32);
+        }
+    }
+    let mut renamed: Vec<String> =
+        order.iter().map(|&old| names.get(old as usize).cloned().unwrap_or_default()).collect();
+    while renamed.last().is_some_and(String::is_empty) {
+        renamed.pop();
+    }
+    (order.len() as u32, renamed)
 }
 
 /// Говорящие, которых слышно совсем мало, — обычно шум или кашель, принятые за человека.
@@ -550,6 +709,103 @@ mod tests {
             let who = s.speaker.map_or("?".to_string(), |n| n.to_string());
             println!("[{:02}:{:02}] Говорящий {who}: {}", sec / 60, sec % 60, s.text);
         }
+    }
+
+    /// Сходство голосов между говорящими после кластеризации и число говорящих после
+    /// объединения при разных порогах сходства. Нужны `DIARIZE_TEST_MODELS` и `WHISPER_TEST_AUDIO`.
+    /// Запуск: `cargo test real_voice_similarity -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_voice_similarity() {
+        use crate::audio;
+        use std::time::Duration;
+
+        let models = std::path::PathBuf::from(std::env::var("DIARIZE_TEST_MODELS").unwrap());
+        let audio_path = std::env::var("WHISPER_TEST_AUDIO").unwrap();
+        let ffmpeg = audio::locate_ffmpeg().unwrap();
+        let samples = audio::decode(&ffmpeg, Path::new(&audio_path), Duration::from_secs(600)).unwrap();
+        let cmp = VoiceComparer::new(&EMBEDDING.path_in(&models), 4).unwrap();
+        for th in [0.7f32, 0.85] {
+            let d = Diarizer::new(&SEGMENTATION.path_in(&models), &EMBEDDING.path_in(&models), Speakers::Auto, th, 4)
+                .unwrap();
+            let turns = d.diarize(&samples).unwrap();
+            let turns = drop_noise_speakers(&turns);
+            let voices = cmp.voices(&samples, &turns);
+            println!("порог кластеризации {th}: говорящих {}", voices.len());
+            for a in &voices {
+                let row: Vec<String> = voices.iter().map(|b| format!("{:.2}", cosine(&a.embedding, &b.embedding))).collect();
+                println!("  {} ({} с): {}", a.speaker, a.speech_ms / 1000, row.join(" "));
+            }
+            for sim in [0.4f32, 0.5, 0.6, 0.7] {
+                let merged = merge_similar_speakers(&turns, &voices, sim);
+                let mut ids: Vec<u32> = merged.iter().map(|t| t.speaker).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                println!("  сходство {sim}: говорящих {}", ids.len());
+            }
+        }
+    }
+
+    #[test]
+    fn renumber_follows_first_appearance_and_moves_names() {
+        let s = |speaker| Segment { start_ms: 0, end_ms: 1, text: "x".into(), speaker };
+        let mut segs = vec![s(Some(2)), s(None), s(Some(0)), s(Some(2))];
+        let (n, names) = renumber(&mut segs, &["Анна".into(), "".into(), "Борис".into()]);
+        assert_eq!(n, 2);
+        assert_eq!(segs.iter().map(|s| s.speaker).collect::<Vec<_>>(), vec![Some(0), None, Some(1), Some(0)]);
+        assert_eq!(names, vec!["Борис", "Анна"]);
+        let (n, names) = renumber(&mut [s(None)], &["Анна".into()]);
+        assert_eq!((n, names.len()), (0, 0));
+    }
+
+    /// Повторное определение говорящих по готовой расшифровке (как `Service::rediarize`) и
+    /// поиск по вопросу с выводом окружения для модели (N2, N3). Нужны `DIARIZE_TEST_MODELS`,
+    /// `WHISPER_TEST_AUDIO`, `DIARIZE_TEST_TRANSCRIPT` (transcript.json записи) и
+    /// `DIARIZE_TEST_QUESTION`. Запуск: `cargo test real_rediarize_and_ask -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_rediarize_and_ask() {
+        use crate::audio;
+        use std::time::Duration;
+
+        let models = std::path::PathBuf::from(std::env::var("DIARIZE_TEST_MODELS").unwrap());
+        let audio_path = std::env::var("WHISPER_TEST_AUDIO").unwrap();
+        let raw = std::fs::read_to_string(std::env::var("DIARIZE_TEST_TRANSCRIPT").unwrap()).unwrap();
+        let mut transcript: Transcript = serde_json::from_str(&raw).unwrap();
+        let before = transcript.segments.iter().filter_map(|s| s.speaker).max().map_or(0, |m| m + 1);
+        transcript.segments.iter_mut().for_each(|s| s.speaker = None);
+        let ffmpeg = audio::locate_ffmpeg().unwrap();
+        let samples = audio::decode(&ffmpeg, Path::new(&audio_path), Duration::from_secs(600)).unwrap();
+        let on = DiarizeSettings { enabled: true, speakers: Speakers::Auto, threshold: DEFAULT_THRESHOLD };
+        let found = label_speakers(on, &models, &samples, &mut transcript).unwrap();
+        println!("говорящих было {before}, стало {found:?}");
+        for s in transcript.segments.iter().take(30) {
+            println!("  [{:>6.1}] {:?}: {}", s.start_ms as f32 / 1000.0, s.speaker, s.text);
+        }
+        let question = std::env::var("DIARIZE_TEST_QUESTION").unwrap();
+        let index = crate::search::index::SearchIndex::new(transcript.segments.clone());
+        let hits = index.search(&question, 5, None, &std::collections::HashMap::new());
+        let messages = crate::llm::answer::build_messages(&question, &hits, &[]);
+        println!("\n{}", messages[1].content);
+    }
+
+    #[test]
+    fn similar_voices_are_merged_into_the_longer_one() {
+        let v = |speaker, e: [f32; 2], speech_ms| Voice { speaker, embedding: normalize(e.to_vec()), speech_ms };
+        // 0 и 2 почти одинаковы, 1 отличается.
+        let voices = [v(0, [1.0, 0.05], 10_000), v(1, [0.0, 1.0], 50_000), v(2, [1.0, 0.0], 30_000)];
+        let turns = [turn(0, 1000, 0), turn(1000, 2000, 1), turn(2000, 3000, 2)];
+        let got: Vec<u32> = merge_similar_speakers(&turns, &voices, 0.6).iter().map(|t| t.speaker).collect();
+        assert_eq!(got, vec![2, 1, 2]);
+        // Высокий порог ничего не объединяет.
+        let got: Vec<u32> = merge_similar_speakers(&turns, &voices, 0.9999).iter().map(|t| t.speaker).collect();
+        assert_eq!(got, vec![0, 1, 2]);
+        // Цепочка: объединённые голоса сходятся в одного.
+        let chain = [v(0, [1.0, 0.0], 1000), v(1, [0.95, 0.3], 2000), v(2, [0.85, 0.5], 3000)];
+        let got: Vec<u32> = merge_similar_speakers(&turns, &chain, 0.88).iter().map(|t| t.speaker).collect();
+        assert!(got.iter().all(|&s| s == got[0]), "{got:?}");
+        // Говорящие без отпечатка остаются как были.
+        assert_eq!(merge_similar_speakers(&turns, &[], 0.1), turns.to_vec());
     }
 
     /// Перебор порогов: для каждого печатает число говорящих и последовательность

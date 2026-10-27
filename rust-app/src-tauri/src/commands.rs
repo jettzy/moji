@@ -207,6 +207,26 @@ pub fn set_speaker_names(
     service.set_speaker_names(&id, names).map_err(text)
 }
 
+/// Правит говорящих вручную: объединение или смена говорящего у отрезка.
+#[tauri::command]
+pub fn edit_speakers(
+    service: State<'_, Service>,
+    id: String,
+    edit: crate::service::SpeakerEdit,
+) -> Result<crate::service::Record, String> {
+    service.edit_speakers(&id, edit).map_err(text)
+}
+
+/// Определяет говорящих заново без повторной расшифровки. Звук читается заново, это долго.
+#[tauri::command]
+pub async fn rediarize(
+    service: State<'_, Service>,
+    id: String,
+    speakers: Option<u32>,
+) -> Result<crate::service::Record, String> {
+    blocking(&service, move |s| s.rediarize(&id, speakers)).await
+}
+
 /// Сохраняет расшифровку в `dest` как `txt` или `srt`.
 #[tauri::command]
 pub async fn export_transcript(

@@ -59,7 +59,9 @@ const emit = (name, payload) => listeners[name].forEach((fn) => fn(payload));
 // ---- первый запуск: компоненты и имитация скачивания ----
 const MB = 1_000_000;
 const components = [
-  { id: "whisper", title: "Распознавание речи, Whisper small", description: "Превращает звук в текст. Без неё расшифровка не работает.", size: 488 * MB, installed: false, required: true, measurable: true },
+  { id: "whisper:small", title: "Распознавание речи, Whisper small", size: 488 * MB, installed: false, measurable: true },
+  { id: "whisper:medium", title: "Распознавание речи, Whisper medium", size: 1534 * MB, installed: false, measurable: true },
+  { id: "whisper:large-v3", title: "Распознавание речи, Whisper large-v3", size: 3095 * MB, installed: false, measurable: true },
   { id: "cuda", title: "Библиотеки CUDA для видеокарты", description: "Ускоряют расшифровку и ответы на видеокарте NVIDIA. Без них всё считается на процессоре, заметно медленнее.", size: 424 * MB, installed: false, required: false, measurable: true },
   { id: "diarize", title: "Определение говорящих", description: "Подписывает реплики по участникам разговора.", size: 34 * MB, installed: false, required: false, measurable: true },
   { id: "search", title: "Смысловой поиск", description: "Находит в записи фразы по смыслу, а не только по точным словам.", size: 240 * MB, installed: false, required: false, measurable: false },
@@ -75,6 +77,19 @@ let installing = false;
 let droppedOnce = false;
 let cancelSetup = false;
 
+/** Модели Whisper, как у бэкенда: выбранная первая и обязательна. */
+function whisperComponents() {
+  for (const c of components.filter((x) => x.id.startsWith("whisper:"))) {
+    const chosen = c.id === `whisper:${settings.whisper_model}`;
+    c.required = chosen;
+    c.description = chosen
+      ? "Превращает звук в текст. Выбрана в настройках, без неё расшифровка не работает."
+      : "Другая модель распознавания. Скачайте заранее, чтобы переключаться без ожидания.";
+  }
+  const chosen = components.findIndex((x) => x.id === `whisper:${settings.whisper_model}`);
+  if (chosen > 0) components.unshift(components.splice(chosen, 1)[0]);
+}
+
 function llmComponent() {
   const picked = llmOptions.find((o) => JSON.stringify(o.choice) === JSON.stringify(settings.llm)) ?? llmOptions[1];
   const c = components.find((x) => x.id === "llm");
@@ -86,7 +101,8 @@ function llmComponent() {
 async function mockInstall(ids) {
   installing = true;
   cancelSetup = false;
-  for (const c of components.filter((x) => ids.includes(x.id))) {
+  const order = (id) => ["whisper", "cuda", "diarize", "search", "llama", "llm"].indexOf(id.split(":")[0]);
+  for (const c of components.filter((x) => ids.includes(x.id)).sort((a, b) => order(a.id) - order(b.id))) {
     if (c.installed) continue;
     const total = c.size;
     emit("setup", { id: c.id, state: "start", done: 0, total, error: null });
@@ -135,6 +151,16 @@ setInterval(() => {
   }
 }, 250);
 
+/** Расшифровки, где говорящих правили вручную или определяли заново. */
+const edited = {};
+function segmentsOf(id) {
+  if (edited[id]) return edited[id].map((s) => ({ ...s }));
+  const withSpeakers = id === "r3" || id === "r1";
+  return (withSpeakers ? SEGMENTS : SEGMENTS.slice(0, 6)).map(([start_ms, end_ms, speaker, text]) =>
+    withSpeakers ? { start_ms, end_ms, speaker, text } : { start_ms, end_ms, text },
+  );
+}
+
 const find = (id) => {
   const r = records.find((x) => x.id === id);
   if (!r) throw "Запись не найдена.";
@@ -150,12 +176,46 @@ const handlers = {
     await wait(120);
     const meta = find(id);
     if (meta.status !== "done") return { meta, transcript: null };
-    const withSpeakers = id === "r3" || id === "r1";
-    const segments = (withSpeakers ? SEGMENTS : SEGMENTS.slice(0, 6)).map(
-      ([start_ms, end_ms, speaker, text]) =>
-        withSpeakers ? { start_ms, end_ms, speaker, text } : { start_ms, end_ms, text },
-    );
-    return { meta, transcript: { language: "ru", segments } };
+    return { meta, transcript: { language: "ru", segments: segmentsOf(id) } };
+  },
+  async edit_speakers({ id, edit }) {
+    await wait(150);
+    const meta = find(id);
+    const segs = segmentsOf(id);
+    const count = Math.max(-1, ...segs.map((s) => s.speaker ?? -1)) + 1;
+    const names = [...meta.speaker_names];
+    if (edit.kind === "merge") {
+      if (edit.from === edit.into || edit.from >= count || edit.into >= count) throw new Error("Таких говорящих в записи нет.");
+      if (!names[edit.into] && names[edit.from]) names[edit.into] = names[edit.from];
+      segs.forEach((s) => { if (s.speaker === edit.from) s.speaker = edit.into; });
+    } else {
+      if (edit.speaker > count) throw new Error("Таких говорящих в записи нет.");
+      segs.forEach((s) => {
+        const mid = (s.start_ms + s.end_ms) / 2;
+        if (mid >= edit.start_ms && mid < edit.end_ms) s.speaker = edit.speaker;
+      });
+    }
+    // Номера по порядку появления, имена переезжают за говорящими (как в бэкенде).
+    const order = [];
+    for (const s of segs) {
+      if (s.speaker == null) continue;
+      if (!order.includes(s.speaker)) order.push(s.speaker);
+      s.speaker = order.indexOf(s.speaker);
+    }
+    meta.speaker_names = order.map((old) => names[old] ?? "");
+    while (meta.speaker_names.at(-1) === "") meta.speaker_names.pop();
+    meta.speakers = order.length;
+    edited[id] = segs;
+    return { meta: { ...meta }, transcript: { language: "ru", segments: segs } };
+  },
+  async rediarize({ id, speakers }) {
+    await wait(1500);
+    const meta = find(id);
+    const n = speakers ?? 3;
+    edited[id] = SEGMENTS.map(([start_ms, end_ms, speaker, text]) => ({ start_ms, end_ms, text, speaker: Math.min(speaker, n - 1) }));
+    meta.speakers = n;
+    meta.speaker_names = [];
+    return { meta: { ...meta }, transcript: { language: "ru", segments: edited[id] } };
   },
   async upload({ path }) {
     await wait(200);
@@ -314,6 +374,7 @@ const handlers = {
     throw "В браузере файл с лицензиями не открывается.";
   },
   async setup_status() {
+    whisperComponents();
     llmComponent();
     return { components: structuredClone(components), ffmpeg_found: true, llm_options: structuredClone(llmOptions), installing };
   },

@@ -85,6 +85,8 @@ pub fn run() {
             commands::save_chat,
             commands::rename_record,
             commands::set_speaker_names,
+            commands::edit_speakers,
+            commands::rediarize,
             commands::audio_path,
             commands::open_licenses,
             commands::setup_status,

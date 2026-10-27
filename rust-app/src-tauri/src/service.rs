@@ -89,6 +89,17 @@ pub struct Record {
     pub transcript: Option<Transcript>,
 }
 
+/// Ручная правка говорящих (N2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpeakerEdit {
+    /// Говорящий `from` — тот же человек, что `into`.
+    Merge { from: u32, into: u32 },
+    /// Реплики, середина которых попадает в `[start_ms, end_ms)`, сказал `speaker`.
+    /// Номер, равный числу говорящих, добавляет нового.
+    Assign { start_ms: u64, end_ms: u64, speaker: u32 },
+}
+
 /// Ответ на вопрос и отрезки, на которые он опирается.
 #[derive(Debug, Serialize)]
 pub struct AskResult {
@@ -403,6 +414,99 @@ impl Service {
         Ok(meta)
     }
 
+    /// Правит разметку говорящих вручную, без повторной обработки (N2): объединяет двух
+    /// говорящих в одного или отдаёт отрезок другому. Номера после правки идут по порядку
+    /// появления, имена переезжают вместе с говорящими.
+    pub fn edit_speakers(&self, id: &str, edit: SpeakerEdit) -> Result<Record, ServiceError> {
+        let mut meta = self.0.storage.read_meta(id)?;
+        if meta.status != Status::Done {
+            return Err(msg("Запись ещё не расшифрована."));
+        }
+        let mut transcript = self.0.storage.read_transcript(id)?;
+        let count = transcript.segments.iter().filter_map(|s| s.speaker).max().map_or(0, |m| m + 1);
+        let mut names = meta.speaker_names.clone();
+        match edit {
+            SpeakerEdit::Merge { from, into } => {
+                if from == into || from >= count || into >= count {
+                    return Err(msg("Таких говорящих в записи нет."));
+                }
+                // Имя, которое дали только одному из двоих, остаётся у объединённого.
+                let name = |i: u32| names.get(i as usize).filter(|n| !n.is_empty()).cloned();
+                if let (None, Some(n)) = (name(into), name(from)) {
+                    names.resize(names.len().max(into as usize + 1), String::new());
+                    names[into as usize] = n;
+                }
+                for s in &mut transcript.segments {
+                    if s.speaker == Some(from) {
+                        s.speaker = Some(into);
+                    }
+                }
+            }
+            SpeakerEdit::Assign { start_ms, end_ms, speaker } => {
+                // `speaker == count` — новый говорящий, которого разметка не нашла.
+                if speaker > count {
+                    return Err(msg("Таких говорящих в записи нет."));
+                }
+                let mut changed = 0;
+                for s in &mut transcript.segments {
+                    let mid = (s.start_ms + s.end_ms) / 2;
+                    if mid >= start_ms && mid < end_ms {
+                        s.speaker = Some(speaker);
+                        changed += 1;
+                    }
+                }
+                if changed == 0 {
+                    return Err(msg("В этом месте записи нет реплик."));
+                }
+            }
+        }
+        let (n, names) = crate::diarize::engine::renumber(&mut transcript.segments, &names);
+        self.0.storage.write_transcript(id, &transcript)?;
+        meta.speakers = Some(n);
+        meta.speaker_names = names;
+        self.0.storage.write_meta(&meta)?;
+        tracing::info!(id, speakers = n, "говорящие исправлены вручную");
+        Ok(Record { meta, transcript: Some(transcript) })
+    }
+
+    /// Определяет говорящих заново по готовой расшифровке, не расшифровывая запись (N2).
+    /// `speakers` — точное число, если пользователь его знает; без него — автоматически.
+    /// Ручные правки и имена при этом сбрасываются.
+    pub fn rediarize(&self, id: &str, speakers: Option<u32>) -> Result<Record, ServiceError> {
+        use crate::diarize::engine::{Speakers, label_speakers};
+        if speakers.is_some_and(|n| !(1..=20).contains(&n)) {
+            return Err(msg("Число говорящих должно быть от 1 до 20."));
+        }
+        let mut meta = self.0.storage.read_meta(id)?;
+        if meta.status != Status::Done {
+            return Err(msg("Запись ещё не расшифрована."));
+        }
+        let ffmpeg = self.0.ffmpeg.as_deref().ok_or(AudioError::FfmpegNotFound)?;
+        let source = crate::queue::pipeline::find_source(&self.0.storage.record_dir(id)?)
+            .ok_or_else(|| msg("Исходный файл записи не найден, добавьте её заново."))?;
+        let models = self.0.storage.models_dir();
+        if !crate::diarize::models::all_installed(&models) {
+            crate::diarize::models::download_missing(&models, &AtomicBool::new(false), &mut |_, _, _| {})
+                .map_err(|e| ServiceError::Message(format!("Не удалось скачать модели определения говорящих: {e}")))?;
+        }
+        let samples = audio::decode(ffmpeg, &source, std::time::Duration::from_secs(30 * 60))?;
+        let mut diarize = lock(&self.0.settings).pipeline().diarize;
+        diarize.enabled = true;
+        diarize.speakers = speakers.map_or(Speakers::Auto, Speakers::Exactly);
+        let mut transcript = self.0.storage.read_transcript(id)?;
+        for s in &mut transcript.segments {
+            s.speaker = None;
+        }
+        let found = label_speakers(diarize, &models, &samples, &mut transcript)
+            .map_err(|e| ServiceError::Message(format!("Не удалось определить говорящих: {e}.")))?;
+        self.0.storage.write_transcript(id, &transcript)?;
+        meta.speakers = found;
+        meta.speaker_names.clear();
+        self.0.storage.write_meta(&meta)?;
+        tracing::info!(id, speakers = ?found, "говорящие определены заново");
+        Ok(Record { meta, transcript: Some(transcript) })
+    }
+
     /// Сохраняет расшифровку в файл `dest` в формате `txt` или `srt`.
     pub fn export_transcript(&self, id: &str, format: &str, dest: &Path) -> Result<(), ServiceError> {
         let format = export::Format::parse(format).ok_or_else(|| msg("Формат должен быть txt или srt."))?;
@@ -547,8 +651,17 @@ impl Service {
             ollama_dir: self.0.ollama_dir.as_deref(),
         };
         // Порядок задаём мы, а не интерфейс: сначала нужное для расшифровки.
-        for id in provision::ORDER.iter().filter(|o| ids.iter().any(|i| i == *o)) {
-            let comp = provision::components(&ctx).into_iter().find(|c| c.id == *id);
+        // `whisper` без имени — модель из настроек.
+        let mut ids: Vec<String> = ids
+            .iter()
+            .map(|id| if id == provision::WHISPER { provision::whisper_id(&settings.whisper_model) } else { id.clone() })
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| seen.insert(id.clone()));
+        // Внутри одного вида порядок как у пользователя (выбранная модель Whisper в списке первая).
+        ids.sort_by_key(|id| provision::order_key(id));
+        for id in ids.iter().map(String::as_str) {
+            let comp = provision::components(&ctx).into_iter().find(|c| c.id == id);
             if comp.as_ref().is_none_or(|c| c.installed) {
                 on_event(SetupEvent::new(id, "done", 0, 0, None));
                 continue;
@@ -639,7 +752,7 @@ impl Service {
             Vec::new()
         } else {
             self.stage(id, AskStage::Searching);
-            self.search_hits(id, &record_dir, &segments, question)
+            self.search_hits(&record_dir, &segments, question, &meta.speaker_names)
         };
         if stopped() {
             return Err(cancelled());
@@ -671,7 +784,7 @@ impl Service {
             return self.ask_whole(question, &segments, client.as_ref(), llm_device, llm_error, &stopped, &on_part);
         }
         self.stage(id, AskStage::Answering);
-        let mut answer = answer::answer(question, &hits, client.as_ref());
+        let mut answer = answer::answer(question, &hits, client.as_ref(), &meta.speaker_names);
         if stopped() {
             return Err(cancelled());
         }
@@ -682,7 +795,7 @@ impl Service {
     }
 
     /// Гибридный поиск по записи (эмбеддинги строятся при первом вопросе и сохраняются).
-    fn search_hits(&self, _id: &str, record_dir: &Path, segments: &[Segment], question: &str) -> Vec<Hit> {
+    fn search_hits(&self, record_dir: &Path, segments: &[Segment], question: &str, speaker_names: &[String]) -> Vec<Hit> {
         let mut index = SearchIndex::new(segments.to_vec());
         let mut embedder = lock(&self.0.embedder);
         if embedder.is_none() {
@@ -702,7 +815,15 @@ impl Service {
             (None, None) => None,
         };
         index = index.with_embeddings(built);
-        index.search(question, ASK_HITS, embedder.as_mut(), &HashMap::new())
+        // Имена, заданные пользователем, тоже выбирают говорящего: «что сказал Иван».
+        // Имя из нескольких слов («Анна Ким») ищется по каждому слову: в вопросе пишут одно.
+        let names: HashMap<String, u32> = speaker_names
+            .iter()
+            .enumerate()
+            .flat_map(|(i, n)| n.split_whitespace().map(move |w| (w.to_lowercase(), i as u32)))
+            .filter(|(w, _)| w.chars().count() >= 3)
+            .collect();
+        index.search(question, ASK_HITS, embedder.as_mut(), &names)
     }
 
     /// Ответ по всей расшифровке. Без модели или при её сбое показывается план записи.
@@ -1106,6 +1227,34 @@ mod tests {
         assert!(txt.contains("Анна Ким: Сегодня") && txt.contains("Говорящий 2: Дедлайн"), "{txt}");
         assert!(svc.set_speaker_names(&meta.id, vec![String::new(); 65]).is_err());
         assert!(svc.set_speaker_names("нет-такой", vec![]).is_err());
+    }
+
+    #[test]
+    fn speakers_are_merged_and_reassigned_by_hand() {
+        let dir = TempDir::new("edit-speakers");
+        let svc = service(&dir, Some("ffmpeg".into()));
+        let meta = svc.upload(&input_file(&dir, "a.wav")).unwrap();
+        wait_status(&svc, &meta.id, Status::Done);
+        // Второму дали имя, первому нет: после объединения имя остаётся.
+        svc.set_speaker_names(&meta.id, vec!["".into(), "Анна".into()]).unwrap();
+        let r = svc.edit_speakers(&meta.id, SpeakerEdit::Merge { from: 1, into: 0 }).unwrap();
+        let speakers: Vec<_> = r.transcript.as_ref().unwrap().segments.iter().map(|s| s.speaker).collect();
+        assert_eq!(speakers, vec![Some(0), Some(0)]);
+        assert_eq!((r.meta.speakers, r.meta.speaker_names.clone()), (Some(1), vec!["Анна".to_string()]));
+        assert_eq!(svc.get(&meta.id).unwrap().meta.speakers, Some(1), "правка сохранена");
+        // Вторую реплику сказал новый человек.
+        let r = svc.edit_speakers(&meta.id, SpeakerEdit::Assign { start_ms: 60_000, end_ms: 71_000, speaker: 1 }).unwrap();
+        let speakers: Vec<_> = r.transcript.unwrap().segments.iter().map(|s| s.speaker).collect();
+        assert_eq!(speakers, vec![Some(0), Some(1)]);
+        assert_eq!(r.meta.speakers, Some(2));
+        // Ошибки: несуществующий говорящий, пустое место, сам с собой.
+        assert!(svc.edit_speakers(&meta.id, SpeakerEdit::Merge { from: 5, into: 0 }).is_err());
+        assert!(svc.edit_speakers(&meta.id, SpeakerEdit::Merge { from: 0, into: 0 }).is_err());
+        assert!(svc.edit_speakers(&meta.id, SpeakerEdit::Assign { start_ms: 0, end_ms: 1_000, speaker: 0 }).is_err());
+        assert!(svc.edit_speakers(&meta.id, SpeakerEdit::Assign { start_ms: 0, end_ms: 5_000, speaker: 9 }).is_err());
+        assert!(svc.rediarize(&meta.id, Some(0)).is_err());
+        let edit: SpeakerEdit = serde_json::from_str(r#"{"kind":"merge","from":1,"into":0}"#).unwrap();
+        assert_eq!(edit, SpeakerEdit::Merge { from: 1, into: 0 });
     }
 
     #[test]

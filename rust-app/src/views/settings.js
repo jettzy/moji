@@ -9,9 +9,8 @@ import { dropdown, slider } from "../controls.js";
 import { T } from "../strings.js";
 import { getTheme, setTheme, THEMES } from "../theme.js";
 import { createStorageGroup } from "./storage.js";
+import { createWhisperModels } from "./whisper.js";
 
-const options = (table) => Object.entries(table).map(([key, [name, hint]]) => [key, name, hint]);
-const WHISPER = options(T.settings.whisper.options);
 const LANGUAGES = [
   ["ru", T.settings.language.ru],
   ["en", T.settings.language.en],
@@ -56,6 +55,15 @@ export function mountSettings(root) {
   let timer = 0;
   /** Раздел «Хранилище» создаётся один раз: его данные грузятся с диска, перерисовка настроек их не сбрасывает. */
   const storage = createStorageGroup();
+  /** Модели Whisper: тоже создаются один раз, их ход скачивания обновляется на месте. */
+  const whisper = createWhisperModels({
+    onChoose: async (whisper_model) => {
+      await save({ whisper_model });
+      whisper.update();
+      // Обязательная модель на экране подготовки зависит от выбора: обновляем состав.
+      actions.setupRefresh();
+    },
+  });
   /** Варианты языковой модели от бэкенда (Ollama на компьютере и каталог). */
   let foundModels = [];
   const flash = h("span.saved.t-subtitle", { role: "status" }, icon("check", 16), T.settings.saved);
@@ -112,8 +120,9 @@ export function mountSettings(root) {
         h("h2.group__title.t-title-20", null, t.groups.transcribe),
         row(t.device.label, t.device.hint,
           segmented([["auto", t.device.auto], ["gpu_only", t.device.gpu], ["cpu_only", t.device.cpu]], s.device, (device) => save({ device }), t.device.label)),
-        row(t.whisper.label, t.whisper.hint,
-          dropdown({ options: WHISPER, value: s.whisper_model, label: t.whisper.label, onChange: (whisper_model) => save({ whisper_model }) })),
+        h("div.row.row--stack", null,
+          h("div.row__text", null, h("div.strong", null, t.whisper.label), h("div.t-subtitle.muted", null, t.whisper.hint)),
+          whisper.el),
         row(t.language.label, null,
           dropdown({ options: LANGUAGES, value: s.language ?? "", label: t.language.label, onChange: (v) => save({ language: v || null }) })),
       ),
@@ -175,5 +184,10 @@ export function mountSettings(root) {
     }
   })();
 
-  return { update() {}, destroy() { clearTimeout(timer); } };
+  return {
+    update(keys = []) {
+      if (keys.includes("setup") || keys.includes("setupProgress")) whisper.update();
+    },
+    destroy() { clearTimeout(timer); },
+  };
 }

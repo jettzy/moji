@@ -16,7 +16,7 @@ use crate::llm::setup::{self, ModelOption};
 use crate::search::embed::{Embedder, cache_dir};
 use crate::settings::Settings;
 use crate::storage::Storage;
-use crate::transcribe::models::{ModelSpec, download_model};
+use crate::transcribe::models::{MODELS, ModelSpec, download_model};
 use crate::transcribe::whisper::DeviceMode;
 
 pub const WHISPER: &str = "whisper";
@@ -29,12 +29,30 @@ pub const LLM: &str = "llm";
 /// Порядок установки: сначала то, без чего расшифровка не работает.
 pub const ORDER: &[&str] = &[WHISPER, CUDA, DIARIZE, SEARCH, LLAMA, LLM];
 
+/// Компонент модели Whisper: `whisper:small`. Каждую модель можно скачать отдельно (N1).
+pub fn whisper_id(name: &str) -> String {
+    format!("{WHISPER}:{name}")
+}
+
+/// Вид компонента: `whisper` для `whisper:small`, у остальных совпадает с `id`.
+pub fn kind(id: &str) -> &str {
+    id.split_once(':').map_or(id, |(k, _)| k)
+}
+
+/// Место компонента в порядке установки. Неизвестные идут в конец.
+pub fn order_key(id: &str) -> usize {
+    ORDER.iter().position(|k| *k == kind(id)).unwrap_or(ORDER.len())
+}
+
+/// Модели Whisper, которые предлагаются пользователю (`tiny` только для тестов).
+const OFFERED: &[&str] = &["small", "medium", "large-v3"];
+
 /// Размер смыслового поиска на диске. Скачивает его библиотека без прогресса, поэтому приблизительно.
 const SEARCH_SIZE: u64 = 240_000_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Component {
-    pub id: &'static str,
+    pub id: String,
     pub title: String,
     pub description: String,
     /// Сколько скачать, байт. 0, если всё уже на месте.
@@ -160,15 +178,25 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     let models = ctx.storage.models_dir();
     let mut out = Vec::new();
 
-    if let Some(spec) = ModelSpec::find(&ctx.settings.whisper_model) {
+    // Выбранная модель первой и обязательна, остальные можно скачать заранее, чтобы
+    // переключаться между ними без ожидания.
+    let chosen = |m: &ModelSpec| m.name == ctx.settings.whisper_model;
+    let mut whisper: Vec<&ModelSpec> =
+        MODELS.iter().filter(|m| chosen(m) || OFFERED.contains(&m.name)).collect();
+    whisper.sort_by_key(|m| !chosen(m));
+    for spec in whisper {
         let installed = spec.is_installed(&models);
         out.push(Component {
-            id: WHISPER,
+            id: whisper_id(spec.name),
             title: format!("Распознавание речи, Whisper {}", spec.name),
-            description: "Превращает звук в текст. Без неё расшифровка не работает.".into(),
+            description: if chosen(spec) {
+                "Превращает звук в текст. Выбрана в настройках, без неё расшифровка не работает.".into()
+            } else {
+                "Другая модель распознавания. Скачайте заранее, чтобы переключаться без ожидания.".into()
+            },
             size: if installed { 0 } else { spec.size },
             installed,
-            required: true,
+            required: chosen(spec),
             measurable: true,
         });
     }
@@ -177,7 +205,7 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     if nvidia && cfg!(feature = "cuda") {
         let ready = install::cuda_runtime_installed(&ctx.storage.cuda_dir()) || crate::gpu_runtime::loaded();
         out.push(Component {
-            id: CUDA,
+            id: CUDA.into(),
             title: "Библиотеки CUDA для видеокарты".into(),
             description: "Ускоряют расшифровку и ответы на видеокарте NVIDIA. Без них всё считается на процессоре, заметно медленнее.".into(),
             size: if ready { 0 } else { install::cuda_runtime_artifact().size },
@@ -190,7 +218,7 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     let diarize_missing: u64 =
         diarize_models::ALL.iter().filter(|m| !m.is_installed(&models)).map(|m| m.size).sum();
     out.push(Component {
-        id: DIARIZE,
+        id: DIARIZE.into(),
         title: "Определение говорящих".into(),
         description: "Подписывает реплики по участникам разговора.".into(),
         size: diarize_missing,
@@ -201,7 +229,7 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
 
     let search_ok = search_installed(&models);
     out.push(Component {
-        id: SEARCH,
+        id: SEARCH.into(),
         title: "Смысловой поиск".into(),
         description: "Находит в записи фразы по смыслу, а не только по точным словам.".into(),
         size: if search_ok { 0 } else { SEARCH_SIZE },
@@ -213,7 +241,7 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     let builds = missing_builds(ctx, nvidia);
     let llama_bytes: u64 = build_artifacts(&builds).iter().map(|a| a.1).sum();
     out.push(Component {
-        id: LLAMA,
+        id: LLAMA.into(),
         title: "Движок языковой модели".into(),
         description: if nvidia {
             "Запускает модель, которая пишет ответы. Видеокарта NVIDIA ускорит ответы.".into()
@@ -233,7 +261,7 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
         _ => ("Языковая модель, свой файл".to_string(), 0),
     };
     out.push(Component {
-        id: LLM,
+        id: LLM.into(),
         title,
         description: "Пишет ответы на вопросы по записи. Без неё ответы собираются из найденных фраз.".into(),
         size: if model_ready { 0 } else { size },
@@ -274,14 +302,17 @@ pub fn install_component(
 ) -> Result<(), String> {
     let models = ctx.storage.models_dir();
     if let Some(c) = components(ctx).into_iter().find(|c| c.id == id) {
-        ensure_space(ctx.storage.root(), id, c.size)?;
+        ensure_space(ctx.storage.root(), kind(id), c.size)?;
+    }
+    if kind(id) == WHISPER {
+        // `whisper` без имени — модель, выбранная в настройках.
+        let name = id.split_once(':').map_or(ctx.settings.whisper_model.as_str(), |(_, n)| n);
+        if ModelSpec::find(name).is_none() {
+            return Err(format!("неизвестная модель whisper: {name}"));
+        }
+        return download_model(name, &models, cancel, progress).map(|_| ()).map_err(|e| e.to_string());
     }
     match id {
-        WHISPER => {
-            download_model(&ctx.settings.whisper_model, &models, cancel, progress)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        }
         CUDA => {
             install::install_cuda_runtime(&ctx.storage.llama_dir(), &ctx.storage.cuda_dir(), cancel, progress)
                 .map_err(|e| e.to_string())?;
@@ -354,14 +385,19 @@ mod tests {
         let settings = Settings::default();
         let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
         let c = components_with(&ctx, true);
-        assert_eq!(c.iter().map(|c| c.id).collect::<Vec<_>>(), ORDER);
+        let ids: Vec<&str> = c.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["whisper:small", "whisper:medium", "whisper:large-v3", CUDA, DIARIZE, SEARCH, LLAMA, LLM]);
+        let mut kinds: Vec<&str> = ids.iter().map(|i| kind(i)).collect();
+        kinds.dedup();
+        assert_eq!(kinds, ORDER);
         // Библиотеки CUDA могут быть уже загружены другим тестом этого процесса (CUDA в PATH).
         assert!(c.iter().filter(|c| c.id != CUDA).all(|c| !c.installed && c.size > 0));
         assert_eq!(find(&c, CUDA).title, "Библиотеки CUDA для видеокарты");
         assert!(components_with(&ctx, false).iter().all(|c| c.id != CUDA), "без драйвера NVIDIA CUDA не предлагается");
-        assert!(find(&c, WHISPER).required);
-        assert!(c.iter().filter(|c| c.required).count() == 1);
-        assert_eq!(find(&c, WHISPER).size, ModelSpec::find("small").unwrap().size);
+        assert!(find(&c, "whisper:small").required);
+        assert!(c.iter().filter(|c| c.required).count() == 1, "обязательна только выбранная модель");
+        assert_eq!(find(&c, "whisper:small").size, ModelSpec::find("small").unwrap().size);
+        assert_eq!(find(&c, "whisper:large-v3").size, ModelSpec::find("large-v3").unwrap().size);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -388,10 +424,38 @@ mod tests {
         f.set_len(spec.size).unwrap();
         let settings = Settings::default();
         let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
-        let w = find(&components_with(&ctx, true), WHISPER).clone();
+        let all = components_with(&ctx, true);
+        let w = find(&all, "whisper:small");
         assert!(w.installed);
         assert_eq!(w.size, 0);
+        assert!(!find(&all, "whisper:medium").installed, "другие модели не скачаны");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chosen_model_goes_first_and_tiny_is_offered_only_when_chosen() {
+        let dir = tmp("chosen");
+        let storage = Storage::open(dir.clone()).unwrap();
+        let settings = Settings { whisper_model: "large-v3".into(), ..Settings::default() };
+        let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
+        let c = components_with(&ctx, false);
+        let whisper: Vec<_> =
+            c.iter().filter(|c| kind(&c.id) == WHISPER).map(|c| (c.id.as_str(), c.required)).collect();
+        assert_eq!(whisper, [("whisper:large-v3", true), ("whisper:small", false), ("whisper:medium", false)]);
+        let settings = Settings { whisper_model: "tiny".into(), ..Settings::default() };
+        let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
+        assert_eq!(components_with(&ctx, false)[0].id, "whisper:tiny");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn order_key_follows_kind() {
+        assert_eq!(order_key("whisper:medium"), 0);
+        assert_eq!(order_key(WHISPER), 0);
+        assert!(order_key(CUDA) < order_key(LLM));
+        assert_eq!(order_key("что-то"), ORDER.len());
+        assert_eq!(kind("whisper:large-v3"), WHISPER);
+        assert_eq!(kind(LLM), LLM);
     }
 
     #[test]
@@ -425,6 +489,8 @@ mod tests {
         let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
         let r = install_component("нет", &ctx, &AtomicBool::new(false), &mut |_, _| {});
         assert!(r.unwrap_err().contains("неизвестный"));
+        let r = install_component("whisper:нет", &ctx, &AtomicBool::new(false), &mut |_, _| {});
+        assert!(r.unwrap_err().contains("неизвестная модель"));
         let _ = fs::remove_dir_all(dir);
     }
 

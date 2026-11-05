@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use whisper_rs::{
@@ -18,9 +19,16 @@ use whisper_rs::{
 /// Собран ли whisper.cpp с поддержкой GPU (cargo-фича `cuda`).
 pub const GPU_BUILD: bool = cfg!(feature = "cuda");
 
-/// GPU можно использовать: сборка с CUDA и библиотеки cuBLAS загружены (см. `gpu_runtime`).
+/// GPU можно использовать: сборка с CUDA, библиотеки cuBLAS загружены (см. `gpu_runtime`)
+/// и прошлый запуск на видеокарте не закончился аварией (см. `diagnostics`).
 pub fn gpu_available() -> bool {
-    GPU_BUILD && crate::gpu_runtime::loaded()
+    GPU_BUILD && crate::gpu_runtime::loaded() && !crate::gpu_runtime::blocked()
+}
+
+/// Число потоков для расшифровки на процессоре. whisper.cpp по умолчанию берёт не больше четырёх,
+/// из-за этого на многоядерном процессоре расшифровка идёт в разы дольше нужного.
+fn cpu_threads() -> i32 {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) as i32
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +102,10 @@ impl fmt::Display for TranscribeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(e) => write!(f, "не удалось загрузить модель: {e}"),
+            Self::NoGpuBuild if crate::gpu_runtime::blocked() => write!(
+                f,
+                "видеокарта отключена: прошлая расшифровка на ней оборвалась. Включите её в «Настройках», раздел «Диагностика», или выберите «Процессор»"
+            ),
             Self::NoGpuBuild => write!(
                 f,
                 "видеокарта недоступна: нет библиотек CUDA. Скачайте их в «Настройках», раздел «Модели и компоненты»"
@@ -138,7 +150,10 @@ fn load_by_mode<T>(
             Ok(v) => Ok((v, Device::Gpu)),
             // Ошибка инициализации GPU: откат на CPU. Если не грузится и на CPU,
             // вернётся ошибка второй попытки.
-            Err(_) => Ok((load(false)?, Device::Cpu)),
+            Err(e) => {
+                tracing::warn!("видеокарта не подошла, модель грузится на процессор: {e}");
+                Ok((load(false)?, Device::Cpu))
+            }
         },
     }
 }
@@ -156,12 +171,17 @@ impl Transcriber {
     /// Если whisper.cpp сам тихо откатится на CPU внутри успешной загрузки, это не видно
     /// из whisper-rs; проверяется вручную (D5).
     pub fn load(model_path: &Path, mode: DeviceMode) -> Result<Self, TranscribeError> {
-        let (ctx, device) = load_by_mode(mode, gpu_available(), |use_gpu| {
+        let started = Instant::now();
+        let gpu = gpu_available();
+        tracing::info!(model = %model_path.display(), ?mode, gpu_available = gpu, "загрузка модели whisper");
+        let (ctx, device) = load_by_mode(mode, gpu, |use_gpu| {
             let mut params = WhisperContextParameters::default();
             params.use_gpu(use_gpu);
             WhisperContext::new_with_params(model_path, params)
                 .map_err(|e| TranscribeError::Load(e.to_string()))
-        })?;
+        })
+        .inspect_err(|e| tracing::error!("модель whisper не загружена: {e}"))?;
+        tracing::info!(%device, ms = started.elapsed().as_millis() as u64, "модель whisper загружена");
         Ok(Self { ctx, device })
     }
 
@@ -190,11 +210,27 @@ impl Transcriber {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
+        if self.device == Device::Cpu {
+            params.set_n_threads(cpu_threads());
+        }
 
         let device = self.device;
-        if let Some(mut cb) = opts.on_progress {
-            params.set_progress_callback_safe(move |percent| cb(Progress { percent, device }));
-        }
+        let started = Instant::now();
+        let audio_sec = samples.len() / crate::audio::SAMPLE_RATE as usize;
+        tracing::info!(%device, audio_sec, "расшифровка начата");
+        let mut on_progress = opts.on_progress;
+        let mut logged = -1;
+        // whisper.cpp сообщает прогресс только после каждого окна в 30 секунд звука, поэтому на
+        // медленном процессоре первые проценты появляются через минуты. В журнале это видно по времени.
+        params.set_progress_callback_safe(move |percent| {
+            if percent / 10 != logged / 10 {
+                logged = percent;
+                tracing::info!(percent, secs = started.elapsed().as_secs(), "прогресс расшифровки");
+            }
+            if let Some(cb) = on_progress.as_mut() {
+                cb(Progress { percent, device });
+            }
+        });
         if let Some(flag) = opts.cancel.clone() {
             // whisper-rs 0.16.0: переходник abort-колбэка читает указатель как `F`, а лежит там
             // `Box<dyn FnMut>`. Поэтому в качестве `F` передаём сам `Box<dyn FnMut>`: с обычным
@@ -204,10 +240,13 @@ impl Transcriber {
         }
 
         let run = state.full(params, samples);
+        let secs = started.elapsed().as_secs();
         if cancelled() {
+            tracing::info!(secs, "расшифровка отменена");
             return Err(TranscribeError::Cancelled);
         }
-        run.map_err(whisper_err)?;
+        run.inspect_err(|e| tracing::error!(secs, "расшифровка не удалась: {e}")).map_err(whisper_err)?;
+        tracing::info!(secs, "расшифровка закончена");
 
         // whisper иногда ставит конец последнего сегмента за пределы записи.
         let total_ms = samples.len() as u64 * 1000 / crate::audio::SAMPLE_RATE as u64;

@@ -43,7 +43,8 @@ impl Write for SharedFile {
 }
 
 /// Подключает журнал. Повторный вызов (второй подписчик) возвращает ошибку.
-pub fn init(path: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// `debug` включает подробный уровень: сообщения ggml и CUDA, шаги конвейера.
+pub fn init(path: &Path, debug: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     rotate_if_large(path, MAX_LOG_BYTES)?;
     let file = SharedFile(Arc::new(Mutex::new(
         OpenOptions::new().create(true).append(true).open(path)?,
@@ -51,8 +52,10 @@ pub fn init(path: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
     tracing_subscriber::fmt()
         .with_writer(move || file.clone())
         .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(if debug { tracing::Level::DEBUG } else { tracing::Level::INFO })
         .try_init()?;
+    // Сообщения whisper.cpp и ggml (имя видеокарты, нехватка памяти) попадают в тот же журнал.
+    whisper_rs::install_logging_hooks();
     Ok(())
 }
 
@@ -86,11 +89,11 @@ mod tests {
     fn init_writes_events_to_file() {
         let dir = temp("init");
         let log = dir.join("app.log");
-        init(&log).unwrap();
+        init(&log, false).unwrap();
         tracing::info!("проверка журнала");
         let text = fs::read_to_string(&log).unwrap();
         assert!(text.contains("проверка журнала"), "в журнале: {text:?}");
-        assert!(init(&log).is_err(), "второй подписчик не ставится");
+        assert!(init(&log, false).is_err(), "второй подписчик не ставится");
         let _ = fs::remove_dir_all(&dir);
     }
 }

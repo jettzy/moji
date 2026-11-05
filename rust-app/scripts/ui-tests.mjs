@@ -756,6 +756,21 @@ test("настройки: список выбирается с клавиату�
   await until(page, () => document.querySelector(".settings .dropdown__text")?.textContent === "Английский", "выбранный язык в списке");
 });
 
+test("настройки: диагностика — подробный журнал сохраняется, отключённая видеокарта включается снова", async (page) => {
+  await page.goto(`${base}?theme=light&gpu-blocked`, { waitUntil: "networkidle0" });
+  await page.waitForSelector(".setup-row");
+  await clickText(page, ".setup-actions .btn", "Пропустить");
+  await page.click(".sidebar__head .btn--icon");
+  await page.waitForSelector(".settings .group");
+  await until(page, () => [...document.querySelectorAll(".settings .strong")].some((e) => e.textContent === "Видеокарта отключена"), "строка про отключённую видеокарту");
+  await page.click(".settings .row button.switch[aria-label=\"Подробный журнал\"]");
+  await until(page, () => document.querySelector(".saved--show") !== null, "отметка «Сохранено»");
+  await until(page, () => document.querySelector(".switch[aria-label=\"Подробный журнал\"]")?.getAttribute("aria-checked") === "true", "включённый подробный журнал");
+  check(await clickText(page, ".settings .btn", "Включить снова"), "нет кнопки «Включить снова»");
+  await until(page, () => ![...document.querySelectorAll(".settings .strong")].some((e) => e.textContent === "Видеокарта отключена"), "пропавшая строка после включения");
+  check(await clickText(page, ".settings .btn", "Скопировать"), "нет кнопки «Скопировать» отчёт");
+});
+
 test("настройки: модели Whisper скачиваются кнопкой в строке или все сразу", async (page) => {
   await openSettings(page);
   await until(page, () => document.querySelectorAll(".model").length === 3, "три модели в списке");

@@ -30,6 +30,8 @@ pub struct Settings {
     pub speakers: Option<u32>,
     pub diarize_threshold: f32,
     pub llm: LlmChoice,
+    /// Подробный журнал: применяется после перезапуска.
+    pub debug: bool,
 }
 
 impl Default for Settings {
@@ -43,6 +45,7 @@ impl Default for Settings {
             speakers: None,
             diarize_threshold: DiarizeSettings::default().threshold,
             llm: LlmChoice::default(),
+            debug: false,
         }
     }
 }

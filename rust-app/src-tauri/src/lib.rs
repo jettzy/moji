@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod commands;
 pub mod data;
+pub mod diagnostics;
 pub mod diarize;
 pub mod export;
 pub mod gpu_runtime;
@@ -39,9 +40,21 @@ pub fn run() {
             let st = storage::Storage::open(root)?;
             st.cleanup_tmp()?;
             // Журнал не обязателен: без него приложение работает.
-            if let Err(e) = logging::init(&st.log_path()) {
+            let debug = settings::Settings::load(&st.settings_path()).debug;
+            if let Err(e) = logging::init(&st.log_path(), debug) {
                 eprintln!("журнал не подключён: {e}");
             }
+            diagnostics::install_crash_hooks(&st.log_path());
+            match diagnostics::check_previous_run(st.root()) {
+                diagnostics::PreviousRun::Clean => {}
+                diagnostics::PreviousRun::Crashed { device, model, gpu_blocked } => tracing::error!(
+                    device,
+                    model,
+                    gpu_blocked,
+                    "прошлый запуск оборвался посреди расшифровки"
+                ),
+            }
+            diagnostics::load_gpu_block(st.root());
             // Звук записей отдаётся интерфейсу через asset://, только из каталога данных.
             app.asset_protocol_scope().allow_directory(st.root(), true)?;
             // Скачанные ранее библиотеки CUDA подключаем до первой расшифровки.
@@ -94,6 +107,10 @@ pub fn run() {
             commands::setup_cancel,
             commands::get_settings,
             commands::set_settings,
+            commands::diagnostics_status,
+            commands::diagnostics_report,
+            commands::diagnostics_reenable_gpu,
+            commands::open_log_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -101,6 +118,10 @@ pub fn run() {
             // Окно закрыто или приложение выходит иначе: остановить очередь и llama-server.
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
+                // Закрытие окна посреди расшифровки не авария.
+                if let Some(st) = app.try_state::<storage::Storage>() {
+                    diagnostics::clear_run_marker(st.root());
+                }
                 if let Some(service) = app.try_state::<service::Service>() {
                     service.shutdown();
                 }

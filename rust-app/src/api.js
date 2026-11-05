@@ -44,6 +44,10 @@ export const api = {
   transcriptTxt: (id) => call("transcript_txt", { id }),
   getSettings: () => call("get_settings"),
   setSettings: (settings) => call("set_settings", { settings }),
+  diagnosticsStatus: () => call("diagnostics_status"),
+  diagnosticsReport: () => call("diagnostics_report"),
+  diagnosticsReenableGpu: () => call("diagnostics_reenable_gpu"),
+  openLogFolder: () => call("open_log_folder"),
 };
 
 /** Подписка на события `state` и `progress`. Возвращает функцию отписки. */

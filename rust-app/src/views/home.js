@@ -29,6 +29,8 @@ function stepper(progress) {
 export function queueLine(meta, progress) {
   if (meta.status !== "processing") return T.home.waiting;
   if (!progress) return T.home.starting;
+  // whisper сообщает проценты только после первых 30 секунд звука: на процессоре это минуты тишины.
+  if (progress.stage === "transcribing" && !progress.percent) return `${T.stage.transcribing} · ${T.home.slowStart}`;
   return `${T.stage[progress.stage]}${progress.percent != null ? ` · ${progress.percent}%` : ""}`;
 }
 

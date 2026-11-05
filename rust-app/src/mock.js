@@ -25,7 +25,9 @@ const records = [
   { id: "r6", name: "Заметка в дороге.m4a", status: "interrupted", created_at: now - 86400 * 12, model: "small", language: "ru", duration_sec: 412 },
 ].map((m) => ({ schema: 3, error: null, speakers: null, speaker_names: [], ...m }));
 
+let gpuBlocked = new URLSearchParams(window.location.search).has("gpu-blocked");
 let settings = {
+  debug: false,
   whisper_model: "small",
   language: "ru",
   device: "auto",
@@ -371,6 +373,18 @@ const handlers = {
   },
   async transcript_txt() {
     return SEGMENTS.map(([, , sp, t]) => `[${sp + 1}] ${t}`).join("\n");
+  },
+  async diagnostics_status() {
+    return { gpu_build: true, gpu_loaded: true, gpu_blocked: gpuBlocked };
+  },
+  async diagnostics_report() {
+    return "Расшифровка 0.1.0 (заглушка)\nВидеокарта: сборка с CUDA — да";
+  },
+  async diagnostics_reenable_gpu() {
+    gpuBlocked = false;
+  },
+  async open_log_folder() {
+    throw "В браузере папка с журналом не открывается.";
   },
   async open_licenses() {
     throw "В браузере файл с лицензиями не открывается.";

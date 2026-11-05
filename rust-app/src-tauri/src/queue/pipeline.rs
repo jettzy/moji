@@ -13,7 +13,7 @@ use crate::audio;
 use crate::diarize::engine::{DiarizeSettings, label_speakers};
 use crate::storage::{Meta, Storage};
 use crate::transcribe::models::ModelSpec;
-use crate::transcribe::whisper::{DeviceMode, RunOptions, TranscribeError, Transcriber};
+use crate::transcribe::whisper::{Device, DeviceMode, RunOptions, TranscribeError, Transcriber};
 
 /// Предел на разбор одного файла ffmpeg.
 const DECODE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -79,8 +79,17 @@ impl Processor for Pipeline {
             .ok_or_else(|| JobError::Failed("исходный файл записи не найден".into()))?;
         let samples = audio::decode(&self.ffmpeg, &source, DECODE_TIMEOUT).map_err(fail)?;
 
+        // Метка на диске: если процесс умрёт до конца расшифровки, при следующем запуске это будет видно.
+        let intended = if settings.device != DeviceMode::CpuOnly && crate::transcribe::whisper::gpu_available() {
+            Device::Gpu
+        } else {
+            Device::Cpu
+        };
+        let marker = crate::diagnostics::RunMarker::set(self.storage.root(), intended, &meta.model);
+        tracing::info!(id = %meta.id, model = %meta.model, mode = ?settings.device, "обработка записи начата");
         let transcriber = self.transcriber(&meta.model, settings.device)?;
         let device = Some(transcriber.device());
+        marker.update(transcriber.device(), &meta.model);
         stage(Stage::Transcribing, Some(0), device);
         let on_progress = {
             let progress = progress.clone();
@@ -101,6 +110,7 @@ impl Processor for Pipeline {
             TranscribeError::Cancelled => JobError::Cancelled,
             e => fail(e),
         })?;
+        drop(marker); // дальше видеокарта не нужна
 
         if settings.diarize.enabled {
             stage(Stage::Diarizing, None, device);

@@ -299,6 +299,38 @@ pub fn set_settings(
 }
 
 
+#[tauri::command]
+pub fn diagnostics_status() -> crate::diagnostics::Status {
+    crate::diagnostics::status()
+}
+
+/// Отчёт собирается в отдельном потоке: `nvidia-smi` может отвечать несколько секунд.
+#[tauri::command]
+pub async fn diagnostics_report(service: State<'_, Service>) -> Result<String, String> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::diagnostics::report(service.storage(), &service.get_settings())
+    })
+    .await
+    .map_err(|e| format!("внутренняя ошибка: {e}"))
+}
+
+#[tauri::command]
+pub fn diagnostics_reenable_gpu(service: State<'_, Service>) -> Result<(), String> {
+    crate::diagnostics::reenable_gpu(service.storage().root()).map_err(|e| e.to_string())
+}
+
+/// Показывает файл журнала в проводнике.
+#[tauri::command]
+pub fn open_log_folder(service: State<'_, Service>) -> Result<(), String> {
+    let log = service.storage().log_path();
+    if log.is_file() {
+        tauri_plugin_opener::reveal_item_in_dir(log).map_err(|e| e.to_string())
+    } else {
+        tauri_plugin_opener::open_path(service.storage().root(), None::<&str>).map_err(|e| e.to_string())
+    }
+}
+
 /// Отправляет событие очереди в интерфейс: `state` при смене статуса записи и `progress`
 /// по ходу обработки. Ошибка отправки (окно закрыто) не важна.
 pub fn emit_event(app: &tauri::AppHandle, event: crate::queue::Event) {

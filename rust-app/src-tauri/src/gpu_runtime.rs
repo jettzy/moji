@@ -14,9 +14,20 @@ pub const CUBLAS: &str = "cublas64_13.dll";
 
 static LOADED: AtomicBool = AtomicBool::new(false);
 
+/// Видеокарта отключена: прошлая расшифровка на ней оборвалась аварией (см. `diagnostics`).
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+
 /// `cublas64_13.dll` загружена, можно создавать контекст whisper на GPU.
 pub fn loaded() -> bool {
     LOADED.load(Ordering::SeqCst)
+}
+
+pub fn blocked() -> bool {
+    BLOCKED.load(Ordering::SeqCst)
+}
+
+pub fn set_blocked(value: bool) {
+    BLOCKED.store(value, Ordering::SeqCst);
 }
 
 #[cfg(windows)]

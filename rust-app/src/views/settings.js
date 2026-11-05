@@ -71,6 +71,8 @@ export function mountSettings(root) {
   });
   /** Варианты языковой модели от бэкенда (Ollama на компьютере и каталог). */
   let foundModels = [];
+  /** Видеокарта отключена после аварии прошлой расшифровки. */
+  let gpuBlocked = false;
   const flash = h("span.saved.t-subtitle", { role: "status" }, icon("check", 16), T.settings.saved);
 
   /**
@@ -91,6 +93,26 @@ export function mountSettings(root) {
       notify(e?.message ?? e);
       set({ settings: saved });
       paint();
+    }
+  }
+
+  async function copyReport() {
+    try {
+      await navigator.clipboard.writeText(await api.diagnosticsReport());
+      notify(T.settings.diagnostics.report.copied);
+    } catch (e) {
+      notify(e?.message ?? e);
+    }
+  }
+
+  async function reenableGpu() {
+    try {
+      await api.diagnosticsReenableGpu();
+      gpuBlocked = false;
+      notify(T.settings.diagnostics.gpu.enabled);
+      paint();
+    } catch (e) {
+      notify(e?.message ?? e);
     }
   }
 
@@ -165,6 +187,19 @@ export function mountSettings(root) {
           h("button.btn", { type: "button", onclick: () => api.openLicenses().catch((e) => notify(e?.message ?? e)) }, t.licenses.open)),
       ),
       h("section.group", null,
+        h("h2.group__title.t-title-20", null, t.groups.diagnostics),
+        row(t.diagnostics.debug.label, t.diagnostics.debug.hint,
+          toggle(Boolean(s.debug), t.diagnostics.debug.label, (debug) => save({ debug }, { repaint: true }))),
+        ...(gpuBlocked
+          ? [row(t.diagnostics.gpu.label, t.diagnostics.gpu.hint,
+              h("button.btn", { type: "button", onclick: reenableGpu }, t.diagnostics.gpu.enable))]
+          : []),
+        row(t.diagnostics.report.label, t.diagnostics.report.hint,
+          h("button.btn", { type: "button", onclick: copyReport }, t.diagnostics.report.copy)),
+        row(t.diagnostics.log.label, t.diagnostics.log.hint,
+          h("button.btn", { type: "button", onclick: () => api.openLogFolder().catch((e) => notify(e?.message ?? e)) }, t.diagnostics.log.open)),
+      ),
+      h("section.group", null,
         h("h2.group__title.t-title-20", null, t.groups.models),
         row(t.components.label, t.components.hint,
           h("button.btn", { type: "button", onclick: actions.setupOpen }, t.components.open)),
@@ -185,6 +220,7 @@ export function mountSettings(root) {
       paint();
       // Список моделей приходит от бэкенда (Ollama читается с диска), поэтому показываем экран сразу, а список дополняем.
       foundModels = (await api.setupStatus()).llm_options ?? [];
+      gpuBlocked = (await api.diagnosticsStatus()).gpu_blocked;
       paint();
     } catch (e) {
       notify(e?.message ?? e);

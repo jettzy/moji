@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "snapshots": "node scripts/ui-snapshots.mjs",
+    "shots:readme": "node scripts/readme-shots.mjs",
     "test:unit": "node --test \"src/**/*.test.js\"",
     "test:ui": "node scripts/ui-tests.mjs",
     "test": "npm run test:unit && npm run test:ui",

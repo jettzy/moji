@@ -50,8 +50,8 @@ if ($FfmpegZip) { $stage.FfmpegZip = $FfmpegZip }
 Remove-Item (Join-Path $TargetDir "release\cublas*.dll") -ErrorAction SilentlyContinue
 
 if ($Sign) {
-    Step "Подпись transcribe.exe"
-    $exe = Join-Path $TargetDir "release\transcribe.exe"
+    Step "Подпись moji.exe"
+    $exe = Join-Path $TargetDir "release\moji.exe"
     & $signtool sign /sha1 $thumb /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $exe
     if ($LASTEXITCODE -ne 0) { throw "signtool не смог подписать $exe" }
 }

@@ -44,7 +44,7 @@ export function listen(name, fn) {
 }
 const askCancelled = new Set();
 let moveCancelled = false;
-const location = { path: "C:\\Users\\user\\AppData\\Local\\com.arx.rust-app", default_path: "C:\\Users\\user\\AppData\\Local\\com.arx.rust-app" };
+const location = { path: "C:\\Users\\user\\AppData\\Local\\moji", default_path: "C:\\Users\\user\\AppData\\Local\\moji" };
 const storageItems = [
   { id: "records", group: "records", title: "Записи и расшифровки", bytes: 412 * 1_000_000, removable: false, in_use: false },
   { id: "whisper:small", group: "models", title: "Whisper small", bytes: 488 * 1_000_000, removable: true, in_use: true },
@@ -378,7 +378,7 @@ const handlers = {
     return { gpu_build: true, gpu_loaded: true, gpu_blocked: gpuBlocked };
   },
   async diagnostics_report() {
-    return "Расшифровка 0.1.0 (заглушка)\nВидеокарта: сборка с CUDA — да";
+    return "moji 0.1.0 (заглушка)\nВидеокарта: сборка с CUDA — да";
   },
   async diagnostics_reenable_gpu() {
     gpuBlocked = false;

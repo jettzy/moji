@@ -15,7 +15,7 @@
 param(
     [string]$Thumbprint = "",
     [switch]$SelfSigned,
-    [string]$Subject = "CN=Расшифровка (сборка для разработки), O=arx",
+    [string]$Subject = "CN=moji (сборка для разработки), O=arx",
     [string]$TimestampUrl = "http://timestamp.digicert.com"
 )
 

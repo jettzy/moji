@@ -117,7 +117,7 @@ export async function pickFolder() {
     if (!dialog?.open) throw T.files.pickUnavailable;
     return (await dialog.open({ directory: true, multiple: false })) ?? null;
   }
-  return "D:\\Расшифровка";
+  return "D:\\moji";
 }
 
 /**

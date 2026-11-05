@@ -274,7 +274,7 @@ pub fn report(storage: &Storage, settings: &Settings) -> String {
         out.push_str(&s);
         out.push('\n');
     };
-    line(format!("Расшифровка {} (сборка {})", env!("CARGO_PKG_VERSION"), if cfg!(debug_assertions) { "debug" } else { "release" }));
+    line(format!("moji {} (сборка {})", env!("CARGO_PKG_VERSION"), if cfg!(debug_assertions) { "debug" } else { "release" }));
     line(format!("Система: {} {}", std::env::consts::OS, std::env::consts::ARCH));
     if let Some(v) = run_quiet("cmd", &["/C", "ver"], Duration::from_secs(3)) {
         line(format!("Версия Windows: {v}"));

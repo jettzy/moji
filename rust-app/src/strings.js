@@ -33,7 +33,7 @@ export function plural(n, one, few, many) {
 }
 
 export const T = deep({
-  app: "Расшифровка",
+  app: "moji",
 
   nav: {
     addRecord: "Добавить запись",

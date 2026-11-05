@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Расшифровка",
-  "mainBinaryName": "transcribe",
+  "productName": "moji",
+  "mainBinaryName": "moji",
   "version": "0.1.0",
   "identifier": "com.arx.rust-app",
   "build": {
@@ -14,7 +14,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Расшифровка",
+        "title": "moji",
         "width": 1180,
         "height": 760,
         "minWidth": 880,

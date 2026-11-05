@@ -1,0 +1,87 @@
+# Собирает установщик при каждой отправке в main и выкладывает его в выпуск `build`.
+# Выпуск один и заменяется каждой новой сборкой, версия из файла VERSION не меняется.
+# Постоянная ссылка: https://github.com/jettzy/moji/releases/latest/download/moji-setup.exe
+name: Сборка .exe
+
+on:
+  push:
+    branches: [main]
+    # Текст и скриншоты на программу не влияют, сборка бы только потратила минуты.
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+# Новая отправка отменяет сборку, которая ещё идёт: выложена будет только последняя.
+concurrency:
+  group: build-exe
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Установщик Windows
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      CARGO_TARGET_DIR: C:\wt
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: rust-app/package-lock.json
+
+      - run: rustup toolchain install stable --profile minimal
+
+      # Установщика CUDA 13.4.1 в открытом доступе нет, поэтому берётся ближайший из 13.x.
+      # Библиотеки CUDA приложение скачивает само при первом запуске (см. llm/install.rs).
+      - name: CUDA Toolkit
+        id: cuda
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
+        with:
+          cuda: "13.3.1"
+          method: network
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            C:\wt
+          key: exe-${{ runner.os }}-${{ hashFiles('rust-app/src-tauri/Cargo.lock') }}
+          restore-keys: exe-${{ runner.os }}-
+
+      - name: Зависимости интерфейса
+        working-directory: rust-app
+        run: npm ci
+
+      # tauri-build требует, чтобы шаблоны resources из tauri.conf.json что-то находили.
+      # Настоящие файлы кладёт stage-runtime.ps1, заглушки он при этом удаляет.
+      - name: Заглушки для runtime
+        run: |
+          foreach ($ext in "exe", "dll", "txt") {
+            New-Item -ItemType File -Force "rust-app/src-tauri/runtime/placeholder.$ext" | Out-Null
+          }
+
+      - name: Сборка установщика
+        env:
+          CUDA_PATH: ${{ steps.cuda.outputs.cuda-path }}
+        run: ./scripts/build-installer.ps1
+
+      - name: Выпуск
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem C:\wt\release\bundle\nsis -Filter "*setup.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
+          Copy-Item $setup.FullName moji-setup.exe
+          $version = (Get-Content VERSION -Raw).Trim()
+          $notes = "Сборка из коммита $env:GITHUB_SHA, версия $version."
+          gh release view build *> $null
+          if ($LASTEXITCODE -eq 0) { gh release delete build --cleanup-tag --yes }
+          gh release create build moji-setup.exe --title "moji, последняя сборка" --notes $notes --target $env:GITHUB_SHA --latest

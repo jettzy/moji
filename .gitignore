@@ -2,6 +2,9 @@
 data/
 models/
 
+# Шрифты SB Sans: лицензия не подтверждена, в репозиторий не добавлять
+primitives/fonts/
+
 # Редакторы и ОС
 .vscode/
 .idea/

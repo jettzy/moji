@@ -397,13 +397,23 @@ mod tests {
         let ctx = Context { storage: &storage, settings: &settings, ollama_dir: None };
         let c = components_with(&ctx, true);
         let ids: Vec<&str> = c.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["whisper:small", "whisper:medium", "whisper:large-v3", CUDA, DIARIZE, SEARCH, LLAMA, LLM]);
+        let expected_ids: &[&str] = if cfg!(feature = "cuda") {
+            &["whisper:small", "whisper:medium", "whisper:large-v3", CUDA, DIARIZE, SEARCH, LLAMA, LLM]
+        } else {
+            &["whisper:small", "whisper:medium", "whisper:large-v3", DIARIZE, SEARCH, LLAMA, LLM]
+        };
+        assert_eq!(ids, expected_ids);
         let mut kinds: Vec<&str> = ids.iter().map(|i| kind(i)).collect();
         kinds.dedup();
-        assert_eq!(kinds, ORDER);
+        let expected_order: Vec<&str> = ORDER.iter().copied().filter(|id| *id != CUDA || cfg!(feature = "cuda")).collect();
+        assert_eq!(kinds, expected_order);
         // Библиотеки CUDA могут быть уже загружены другим тестом этого процесса (CUDA в PATH).
         assert!(c.iter().filter(|c| c.id != CUDA).all(|c| !c.installed && c.size > 0));
-        assert_eq!(find(&c, CUDA).title, "Библиотеки CUDA для видеокарты");
+        if cfg!(feature = "cuda") {
+            assert_eq!(find(&c, CUDA).title, "Библиотеки CUDA для видеокарты");
+        } else {
+            assert!(c.iter().all(|c| c.id != CUDA), "CPU-сборка не предлагает библиотеки CUDA даже с драйвером NVIDIA");
+        }
         assert!(components_with(&ctx, false).iter().all(|c| c.id != CUDA), "без драйвера NVIDIA CUDA не предлагается");
         assert!(find(&c, "whisper:small").required);
         assert!(c.iter().filter(|c| c.required).count() == 1, "обязательна только выбранная модель");

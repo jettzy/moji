@@ -5,6 +5,7 @@
 
 import { fileURLToPath } from "node:url";
 import { clickText, sleep, startApp } from "./lib/harness.mjs";
+import { findTextProblems } from "./lib/text-problems.mjs";
 
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
@@ -95,6 +96,23 @@ test("главная: предупреждает, что выбранная мо
 });
 
 // ---------- запись ----------
+
+test("снимки: подсказка поиска помещается, настоящее переполнение обнаруживается", async (page) => {
+  await openHome(page);
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [900, 1040, 1400]) {
+    await page.setViewport({ width, height: 900 });
+    const problems = await page.evaluate(findTextProblems);
+    check(problems.length === 0, `${width} px: ${problems.join("; ")}`);
+  }
+  // Сужаем настоящее поле: проверка должна отличать обрезание от внутренних отступов.
+  const placeholder = await page.$eval(".search__input", (input) => {
+    input.style.width = "120px";
+    return input.placeholder;
+  });
+  const problems = await page.evaluate(findTextProblems);
+  check(problems.includes(`подсказка поля не помещается: «${placeholder}»`), "настоящее переполнение подсказки не обнаружено");
+});
 
 test("список: поиск по названиям фильтрует и сбрасывается", async (page) => {
   await openHome(page);

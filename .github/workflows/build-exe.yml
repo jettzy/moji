@@ -84,6 +84,7 @@ jobs:
           Copy-Item $setup.FullName moji-setup.exe
           $version = (Get-Content VERSION -Raw).Trim()
           $notes = "Сборка из коммита $env:GITHUB_SHA, версия $version."
+          $notes += "`n`nFFmpeg (LGPL-3.0-or-later): исходники https://github.com/FFmpeg/FFmpeg/commit/22b33bc19642b4bb46470fb06dd78706c07d8eb9, скрипты сборки https://github.com/FFmpeg-Builds/FFmpeg-Builds. FFmpeg поставляется отдельным файлом и может быть заменён пользователем."
           gh release view build *> $null
           if ($LASTEXITCODE -eq 0) { gh release delete build --cleanup-tag --yes }
           gh release create build moji-setup.exe --title "moji, последняя сборка" --notes $notes --target $env:GITHUB_SHA --latest

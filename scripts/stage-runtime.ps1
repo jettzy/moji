@@ -22,9 +22,9 @@ $runtime = Join-Path $root "rust-app\src-tauri\runtime"
 $cache = Join-Path $env:LOCALAPPDATA "transcribe-build-cache"
 
 # ffmpeg: LGPL-сборка BtbN без GPL-библиотек. Версия закреплена адресом и суммой.
-$ffmpegName = "ffmpeg-n8.1.3-24-g92611900bb-win64-lgpl-8.1"
-$ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-26-14-25/$ffmpegName.zip"
-$ffmpegSha = "9b1907a3871eed4564ee745f04cc53c8713f3db7b3e2bed7805da3521769901a"
+$ffmpegName = "ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-8.1"
+$ffmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-10-15-30/$ffmpegName.zip"
+$ffmpegSha = "a00f68c60228cd7ba35e2d6b0be4123b81e073c4108b8e4672a1b329ef344a13"
 
 if (-not $TargetDir) { throw "Укажите -TargetDir или задайте CARGO_TARGET_DIR (каталог сборки cargo)." }
 $bin = Join-Path $TargetDir $Profile

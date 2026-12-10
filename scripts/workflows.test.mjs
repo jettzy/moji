@@ -4,6 +4,16 @@ import test from 'node:test';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
+test('FFmpeg закреплён на проверенном LGPL-архиве, лицензии и релиз указывают его исходники', () => {
+  const stage = read('scripts/stage-runtime.ps1');
+  assert.ok(stage.includes('ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-8.1'));
+  assert.ok(stage.includes('autobuild-2026-12-10-15-30'));
+  assert.ok(stage.includes('a00f68c60228cd7ba35e2d6b0be4123b81e073c4108b8e4672a1b329ef344a13'));
+  for (const file of ['THIRD-PARTY-NOTICES.md', 'scripts/gen-notices.py', '.github/workflows/build-exe.yml']) {
+    assert.ok(read(file).includes('22b33bc196'), `${file}: нужна ссылка на исходники поставляемого FFmpeg`);
+  }
+});
+
 test('CUDA-сборка использует образ с Visual Studio 2022 вместо плавающего latest', () => {
   const workflow = read('.github/workflows/build-exe.yml');
   assert.match(workflow, /^\s+runs-on: windows-2022\s*$/m, 'MSVC 14.52 на latest вызывает падение cudafe++ с CUDA 13.3');

@@ -50,7 +50,7 @@ HEAD = """# Сторонние компоненты и лицензии
 
 | Компонент | Версия | Лицензия | Где взять исходники |
 |---|---|---|---|
-| ffmpeg (сборка BtbN, без GPL-библиотек) | n8.1.3-24-g92611900bb | LGPL-3.0-or-later | https://git.ffmpeg.org/ffmpeg.git (коммит 92611900bb), скрипты сборки: https://github.com/BtbN/FFmpeg-Builds |
+| ffmpeg (сборка BtbN, без GPL-библиотек) | n8.1.4-18-g22b33bc196 | LGPL-3.0-or-later | https://git.ffmpeg.org/ffmpeg.git (коммит 22b33bc196), скрипты сборки: https://github.com/BtbN/FFmpeg-Builds |
 | ONNX Runtime | 1.2x (из sherpa-onnx 2.0.0) | MIT | https://github.com/microsoft/onnxruntime |
 | sherpa-onnx | 2.0.0 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
 | Microsoft Visual C++ Runtime | 14.x | Microsoft Software License Terms (распространяемые файлы) | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
@@ -90,7 +90,7 @@ ffmpeg лежит отдельным файлом `ffmpeg.exe` рядом с п�
 
 1. Условия распространения cuBLAS (скачивается с GitHub релиза llama.cpp, а не из установщика):
    ссылка на NVIDIA CUDA Toolkit EULA проверена 27.10.2026 (страница открывается), условия приняты владельцем.
-2. Для ffmpeg по LGPL ссылку на исходный код (коммит 92611900bb, https://git.ffmpeg.org/ffmpeg.git) и скрипты сборки (https://github.com/BtbN/FFmpeg-Builds/releases) нужно повторить в описании каждого релиза на GitHub рядом с установщиком.
+2. Для ffmpeg по LGPL ссылку на исходный код (коммит 22b33bc196, https://git.ffmpeg.org/ffmpeg.git) и скрипты сборки (https://github.com/BtbN/FFmpeg-Builds/releases) нужно повторить в описании каждого релиза на GitHub рядом с установщиком.
 
 ## Библиотеки Rust, входящие в программу
 

@@ -71,7 +71,7 @@ jobs:
 
       - name: Сборка установщика
         env:
-          CUDA_PATH: ${{ steps.cuda.outputs.cuda-path }}
+          CUDA_PATH: ${{ steps.cuda.outputs.CUDA_PATH }}
         run: ./scripts/build-installer.ps1
 
       - name: Выпуск

@@ -7,6 +7,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { clickText, root, sleep, startApp } from "./lib/harness.mjs";
+import { findTextProblems } from "./lib/text-problems.mjs";
 
 const outDir = join(root, "snapshots");
 const THEMES = ["light", "dark"];
@@ -17,28 +18,6 @@ const SIZES = [
   { width: 1400, height: 900 },
 ];
 
-
-/** Выполняется в странице: подсказки полей, которые не помещаются, и обрезанный текст без многоточия или подсказки. */
-function findTextProblems() {
-  const out = [];
-  const ctx = document.createElement("canvas").getContext("2d");
-  for (const input of document.querySelectorAll("input")) {
-    if (!input.placeholder || !input.offsetParent) continue;
-    const cs = getComputedStyle(input);
-    ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    const have = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    if (ctx.measureText(input.placeholder).width > have) out.push(`подсказка поля не помещается: «${input.placeholder}»`);
-  }
-  for (const el of document.querySelectorAll("body *")) {
-    if (!el.offsetParent || el.closest("svg") || !el.textContent.trim()) continue;
-    const cs = getComputedStyle(el);
-    const clipped = (cs.overflowX === "hidden" || cs.overflowX === "auto") && el.scrollWidth > el.clientWidth + 1;
-    if (clipped && (cs.textOverflow !== "ellipsis" || !(el.title || el.parentElement?.title))) {
-      out.push(`текст обрезан без многоточия или подсказки: «${el.textContent.trim().slice(0, 40)}»`);
-    }
-  }
-  return out;
-}
 
 /** Узкая запись: плеер при прокрутке, панель вопросов (открытая и свёрнутая), кнопка у выделения. */
 async function narrowRecord(page, shot, problems, label) {

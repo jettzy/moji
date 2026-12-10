@@ -23,7 +23,9 @@ permissions:
 jobs:
   build:
     name: Установщик Windows
-    runs-on: windows-latest
+    # На latest MSVC 14.52 вызывает ACCESS_VIOLATION в cudafe++ из CUDA 13.3.
+    # Образ 2022 содержит Visual Studio 2022 (v143), не обновляя CUDA проекта.
+    runs-on: windows-2022
     timeout-minutes: 150
     env:
       CARGO_TARGET_DIR: C:\wt
@@ -54,8 +56,8 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             C:\wt
-          key: exe-${{ runner.os }}-${{ hashFiles('rust-app/src-tauri/Cargo.lock') }}
-          restore-keys: exe-${{ runner.os }}-
+          key: exe-win2022-${{ runner.os }}-${{ hashFiles('rust-app/src-tauri/Cargo.lock') }}
+          restore-keys: exe-win2022-${{ runner.os }}-
 
       - name: Зависимости интерфейса
         working-directory: rust-app

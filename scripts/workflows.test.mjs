@@ -4,6 +4,11 @@ import test from 'node:test';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
+test('CUDA-сборка использует образ с Visual Studio 2022 вместо плавающего latest', () => {
+  const workflow = read('.github/workflows/build-exe.yml');
+  assert.match(workflow, /^\s+runs-on: windows-2022\s*$/m, 'MSVC 14.52 на latest вызывает падение cudafe++ с CUDA 13.3');
+});
+
 test('установщик получает путь CUDA из существующего выхода action', () => {
   // Контракт Jimver/cuda-toolkit из закреплённого action.yml: outputs.CUDA_PATH.
   const workflow = read('.github/workflows/build-exe.yml');

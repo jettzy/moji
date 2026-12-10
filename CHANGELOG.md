@@ -151,6 +151,7 @@
 - Расшифровка в приложении падала с «failed to encode»: переходник abort-колбэка в whisper-rs 0.16.0 читает указатель не того типа и возвращал мусор как «прервать». Колбэк отмены теперь передаётся как `Box<dyn FnMut>`; тест `real_tiny_transcription` запускается с установленным колбэком (PLAN D4, I5).
 
 ### Удалено
+- Шаблонный `rust-app/README.md` и исходник прежнего логотипа `icons-source/icon.svg`, которые не используются приложением и инструментами сборки; актуальный PNG-исходник и лицензии сохранены (PLAN J1).
 - Python-версия: `app.py`, `static/`, `run.bat`, `run.sh`, `requirements.txt`, `requirements-gpu.txt`, `requirements-dev.txt`, `tests/`, `pytest.ini`, `.venv`. Код остался в истории git (коммит `d2d1f30`). Записи в `data/` и `models/` не тронуты, их перенос не нужен (PLAN K).
 - Остатки шаблона Tauri: `rust-app/src/styles.css` и `rust-app/src/assets/` (`tauri.svg`, `javascript.svg`); на них никто не ссылался (PLAN L14).
 

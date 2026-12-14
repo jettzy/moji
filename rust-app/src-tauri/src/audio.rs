@@ -81,9 +81,17 @@ pub fn find_ffmpeg(
     path_var: Option<&std::ffi::OsStr>,
 ) -> Result<std::path::PathBuf, AudioError> {
     let from_path = path_var.into_iter().flat_map(std::env::split_paths);
+    // Finder запускает .app без shell PATH. Ресурсы Tauri лежат не рядом с
+    // Contents/MacOS/moji, а в Contents/Resources.
+    let resources = app_dir
+        .filter(|dir| dir.file_name().is_some_and(|n| n == "MacOS"))
+        .and_then(Path::parent)
+        .filter(|dir| dir.file_name().is_some_and(|n| n == "Contents"))
+        .map(|dir| dir.join("Resources"));
     app_dir
         .map(Path::to_path_buf)
         .into_iter()
+        .chain(resources)
         .chain(from_path)
         .map(|dir| dir.join(FFMPEG_NAME))
         .find(|p| p.is_file())
@@ -246,6 +254,18 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn ffmpeg_is_found_inside_macos_bundle_without_path() {
+        let root = std::env::temp_dir().join(format!("audio-macos-bundle-{}", std::process::id()));
+        let macos = root.join("moji.app/Contents/MacOS");
+        let resources = root.join("moji.app/Contents/Resources");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(resources.join(FFMPEG_NAME), b"test").unwrap();
+        assert_eq!(find_ffmpeg(Some(&macos), None).unwrap(), resources.join(FFMPEG_NAME));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     /// ffmpeg из PATH. Если его нет, тесты с ним пропускаются.
     fn ffmpeg() -> Option<PathBuf> {

@@ -9,6 +9,10 @@ use std::sync::atomic::AtomicBool;
 use super::server::{Build, EXE_NAME, exe_path};
 use crate::transcribe::models::{ModelError, download_file_resumable};
 
+#[path = "archive.rs"]
+mod archive;
+use archive::extract_tar_gz;
+
 /// Закреплённая версия llama.cpp. Размеры и SHA-256 — из API релиза на GitHub (поле `digest`).
 pub const LLAMA_TAG: &str = "b11882";
 
@@ -33,6 +37,9 @@ fn release(name: &str, size: u64, sha256: &str) -> Artifact {
 /// Что скачать для сборки. CUDA-сборке нужны ещё библиотеки CUDA (`cudart`): без них она
 /// не запустится на компьютере, где не установлен CUDA Toolkit.
 pub fn artifacts(build: Build) -> Vec<Artifact> {
+    if cfg!(target_os = "macos") {
+        return vec![macos_artifact(cfg!(target_arch = "aarch64"))];
+    }
     match build {
         Build::Cpu => vec![release(
             "llama-b11882-bin-win-cpu-x64.zip",
@@ -46,6 +53,17 @@ pub fn artifacts(build: Build) -> Vec<Artifact> {
             164_707_728,
             "7773dc3c6b73581a8b4945bb78d2ce00f858bd1f66c9287f9fcd11be50e64633",
         )],
+    }
+}
+
+/// Официальные tar.gz: размеры и digest сверены с API и скачанными файлами.
+fn macos_artifact(arm64: bool) -> Artifact {
+    if arm64 {
+        release("llama-b11882-bin-macos-arm64.tar.gz", 16_287_962,
+            "b9cdda9bc06af0206af83837e6094c260a3d5ac475e4c9aa44e349cffceb9641")
+    } else {
+        release("llama-b11882-bin-macos-x64.tar.gz", 12_022_765,
+            "813088df1e4a26378832a61d5ba8d70ee29e7272851d305fc87fcd54e25212b3")
     }
 }
 
@@ -160,7 +178,11 @@ pub fn install_from(
             zips.push(zip_path);
         }
         for z in &zips {
-            extract_zip(z, &staging)?;
+            if z.to_string_lossy().ends_with(".tar.gz") {
+                extract_tar_gz(z, &staging)?;
+            } else {
+                extract_zip(z, &staging)?;
+            }
         }
         if !staging.join(exe_name()).is_file() {
             return Err(InstallError::NoExecutable);
@@ -301,7 +323,8 @@ mod tests {
         for build in [Build::Cpu, Build::Cuda] {
             for a in artifacts(build) {
                 assert!(a.url.starts_with("https://github.com/ggml-org/llama.cpp/releases/download/b"));
-                assert!(a.url.ends_with(&a.name) && a.name.ends_with(".zip"));
+                assert!(a.url.ends_with(&a.name));
+                assert!(a.name.ends_with(if cfg!(target_os = "macos") { ".tar.gz" } else { ".zip" }));
                 assert_eq!(a.sha256.len(), 64);
                 assert!(a.sha256.chars().all(|c| c.is_ascii_hexdigit()));
             }
@@ -362,7 +385,8 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), b"EXE");
         let dir = build_dir(&base, Build::Cuda);
         assert_eq!(fs::read(dir.join("cudart64_13.dll")).unwrap(), b"CUDART");
-        assert!(is_installed(&base, Build::Cuda) && !is_installed(&base, Build::Cpu));
+        assert!(is_installed(&base, Build::Cuda));
+        assert_eq!(is_installed(&base, Build::Cpu), cfg!(target_os = "macos") && cfg!(target_arch = "aarch64"));
         assert_eq!(seen, vec!["main.zip", "extra.zip"]);
         assert!(!base.join("downloads").join("main.zip").exists());
         assert!(!base.join("llama-cuda.new").exists());
@@ -421,5 +445,8 @@ mod tests {
         })
         .unwrap();
         assert!(exe.is_file() && is_installed(&base, build));
+        let output = std::process::Command::new(&exe)
+            .arg("--version").current_dir(exe.parent().unwrap()).output().unwrap();
+        assert!(output.status.success(), "llama-server --version: {}", String::from_utf8_lossy(&output.stderr));
     }
 }

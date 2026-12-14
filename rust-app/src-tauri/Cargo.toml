@@ -47,3 +47,5 @@ strip = true
 # GPU-вариант whisper.cpp. Без него (`--no-default-features`) собирается только CPU и быстрее.
 default = ["cuda"]
 cuda = ["whisper-rs/cuda"]
+# Metal включается явно на macOS, без CUDA и изменения Windows-сборки.
+metal = ["whisper-rs/metal"]

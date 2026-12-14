@@ -43,6 +43,7 @@ impl fmt::Display for ServerError {
                 write!(f, "llama-server завершился (код {code}): {log_tail}")
             }
             Self::NotReady(d) => write!(f, "llama-server не стал готов за {} с", d.as_secs()),
+            Self::NoCudaBuild if cfg!(target_os = "macos") => write!(f, "сборка llama-server с Metal недоступна (нужен Apple Silicon)"),
             Self::NoCudaBuild => write!(f, "сборка llama-server с CUDA не найдена"),
             Self::Io(e) => write!(f, "ошибка диска: {e}"),
         }
@@ -70,10 +71,20 @@ pub enum Build {
     Cpu,
 }
 
+/// На macOS ускоренная сборка — Metal (историческое имя Cuda сохранено для API).
+/// Официальный macOS x64-архив не содержит Metal backend.
+pub fn gpu_supported() -> bool {
+    !cfg!(target_os = "macos") || cfg!(target_arch = "aarch64")
+}
+
 impl Build {
     /// Подкаталог рядом с приложением, где лежит сборка.
     pub fn dir_name(self) -> &'static str {
         match self {
+            // Один официальный arm64 runtime содержит и CPU, и Metal backend.
+            // Режим выбирают аргументы сервера, а не повторная установка архива.
+            Self::Cuda if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") => "llama-cpu",
+            Self::Cuda if cfg!(target_os = "macos") => "llama-metal",
             Self::Cuda => "llama-cuda",
             Self::Cpu => "llama-cpu",
         }
@@ -103,10 +114,10 @@ pub fn start_by_mode<T>(
 ) -> Result<(T, Build), ServerError> {
     match mode {
         DeviceMode::CpuOnly => Ok((start(Build::Cpu)?, Build::Cpu)),
-        DeviceMode::GpuOnly if !has(Build::Cuda) => Err(ServerError::NoCudaBuild),
+        DeviceMode::GpuOnly if !gpu_supported() || !has(Build::Cuda) => Err(ServerError::NoCudaBuild),
         DeviceMode::GpuOnly => Ok((start(Build::Cuda)?, Build::Cuda)),
         DeviceMode::Auto => {
-            if !has(Build::Cuda) {
+            if !gpu_supported() || !has(Build::Cuda) {
                 return Ok((start(Build::Cpu)?, Build::Cpu));
             }
             match start(Build::Cuda) {
@@ -159,6 +170,10 @@ pub fn server_args(cfg: &ServerConfig, port: u16, build: Build) -> Vec<String> {
     // модель 12B на 8 ГБ не помещалась и работала в десятки раз медленнее.
     if build == Build::Cpu {
         args.extend(["-ngl".into(), "0".into()]);
+        if cfg!(target_os = "macos") {
+            // -ngl 0 не запрещает GPU для операций вне слоёв модели.
+            args.extend(["--device".into(), "none".into(), "--no-op-offload".into()]);
+        }
     }
     args
 }
@@ -182,7 +197,7 @@ impl LlamaServer {
             return Err(ServerError::NotFound(exe));
         }
         let port = free_port()?;
-        let extra_path = if build == Build::Cuda { cfg.cuda_dir.as_deref() } else { None };
+        let extra_path = if cfg!(windows) && build == Build::Cuda { cfg.cuda_dir.as_deref() } else { None };
         Self::start_with_path(&exe, &server_args(cfg, port, build), port, Some(&cfg.log_dir), extra_path, timeout)
     }
 
@@ -219,6 +234,11 @@ impl LlamaServer {
     ) -> Result<Self, ServerError> {
         let mut cmd = Command::new(program);
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+        #[cfg(target_os = "macos")]
+        if let Some(dir) = program.parent() {
+            // В релизе exe и dylib лежат рядом; сохраняем @loader_path и поиск backend.
+            cmd.env("GGML_BACKEND_PATH", dir);
+        }
         if let Some(dir) = extra_path {
             let old = std::env::var_os("PATH").unwrap_or_default();
             let joined = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old)));
@@ -478,8 +498,25 @@ mod tests {
         assert!(!cuda.contains("-ngl"), "для CUDA слои подбираются автоматически");
         assert!(cuda.contains("--reasoning off") && joined.contains("--reasoning off"));
         let p = exe_path(Path::new("base"), Build::Cuda);
-        assert!(p.to_string_lossy().contains("llama-cuda"));
+        assert!(p.to_string_lossy().contains(Build::Cuda.dir_name()));
         assert!(p.to_string_lossy().ends_with(EXE_NAME));
+    }
+
+    #[test]
+    fn runtime_directories_preserve_windows_and_share_macos_arm64() {
+        assert_eq!(Build::Cpu.dir_name(), "llama-cpu");
+        if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+            assert_eq!(exe_path(Path::new("base"), Build::Cpu), exe_path(Path::new("base"), Build::Cuda));
+            let cfg = ServerConfig { model: "m.gguf".into(), ctx_size: 4096, log_dir: ".".into(), cuda_dir: None };
+            let cpu = server_args(&cfg, 1, Build::Cpu);
+            let gpu = server_args(&cfg, 1, Build::Cuda);
+            assert!(cpu.windows(2).any(|a| a == ["--device", "none"]));
+            assert!(cpu.iter().any(|a| a == "--no-op-offload"));
+            assert!(!gpu.iter().any(|a| a == "--device" || a == "--no-op-offload" || a == "-ngl"));
+        } else if !cfg!(target_os = "macos") {
+            assert_eq!(Build::Cuda.dir_name(), "llama-cuda");
+            assert_ne!(Build::Cpu.dir_name(), Build::Cuda.dir_name());
+        }
     }
 
     fn fail() -> Result<(), ServerError> {
@@ -503,6 +540,10 @@ mod tests {
 
     #[test]
     fn mode_gpu_only_has_no_fallback() {
+        if !gpu_supported() {
+            assert!(matches!(start_by_mode(DeviceMode::GpuOnly, |_| true, |_| Ok(())), Err(ServerError::NoCudaBuild)));
+            return;
+        }
         let r = start_by_mode(
             DeviceMode::GpuOnly,
             |_| true,
@@ -517,6 +558,10 @@ mod tests {
 
     #[test]
     fn mode_auto_falls_back_to_cpu_only_when_cuda_fails_or_is_missing() {
+        if !gpu_supported() {
+            assert_eq!(start_by_mode(DeviceMode::Auto, |_| true, |_| Ok(())).unwrap().1, Build::Cpu);
+            return;
+        }
         let r = start_by_mode(DeviceMode::Auto, |_| true, |_| Ok(()));
         assert_eq!(r.unwrap().1, Build::Cuda);
         let r = start_by_mode(

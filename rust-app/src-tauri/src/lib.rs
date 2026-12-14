@@ -9,6 +9,7 @@ pub mod llm;
 pub mod logging;
 pub mod provision;
 pub mod queue;
+mod resources;
 pub mod search;
 pub mod service;
 pub mod settings;

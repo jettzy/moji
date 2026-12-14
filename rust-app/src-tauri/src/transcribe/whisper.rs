@@ -16,13 +16,18 @@ use whisper_rs::{
     get_lang_str,
 };
 
-/// Собран ли whisper.cpp с поддержкой GPU (cargo-фича `cuda`).
-pub const GPU_BUILD: bool = cfg!(feature = "cuda");
+/// Собран ли whisper.cpp с поддержкой CUDA или Metal.
+pub const GPU_BUILD: bool = cfg!(feature = "cuda") || cfg!(all(target_os = "macos", feature = "metal"));
 
-/// GPU можно использовать: сборка с CUDA, библиотеки cuBLAS загружены (см. `gpu_runtime`)
-/// и прошлый запуск на видеокарте не закончился аварией (см. `diagnostics`).
+/// CUDA требует загруженных cuBLAS, Metal использует системный GPU-бэкенд macOS.
+/// Оба отключаются после аварии на видеокарте (см. `diagnostics`).
 pub fn gpu_available() -> bool {
-    GPU_BUILD && crate::gpu_runtime::loaded() && !crate::gpu_runtime::blocked()
+    super::gpu_policy::available(
+        cfg!(feature = "cuda"),
+        cfg!(all(target_os = "macos", feature = "metal")),
+        crate::gpu_runtime::loaded(),
+        crate::gpu_runtime::blocked(),
+    )
 }
 
 /// Число потоков для расшифровки на процессоре. whisper.cpp по умолчанию берёт не больше четырёх,

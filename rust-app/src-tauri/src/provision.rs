@@ -138,7 +138,12 @@ pub fn nvidia_driver_present() -> bool {
 
 /// Режим устройства для выбора сборок llama.cpp: в «Авто» без видеокарты CUDA-сборку не качаем.
 fn builds_mode(mode: DeviceMode, nvidia: bool) -> DeviceMode {
-    if mode == DeviceMode::Auto && !nvidia { DeviceMode::CpuOnly } else { mode }
+    let metal = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    if mode == DeviceMode::Auto && crate::transcribe::gpu_policy::prefer_cpu_for_auto(nvidia, metal) {
+        DeviceMode::CpuOnly
+    } else {
+        mode
+    }
 }
 
 fn missing_builds(ctx: &Context, nvidia: bool) -> Vec<Build> {
@@ -248,7 +253,11 @@ pub fn components_with(ctx: &Context, nvidia: bool) -> Vec<Component> {
     out.push(Component {
         id: LLAMA.into(),
         title: "Движок языковой модели".into(),
-        description: if nvidia {
+        description: if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "Запускает модель, которая пишет ответы. Apple Silicon ускоряет ответы через Metal.".into()
+        } else if cfg!(target_os = "macos") {
+            "Запускает модель, которая пишет ответы. На Intel ответы считаются на процессоре.".into()
+        } else if nvidia {
             "Запускает модель, которая пишет ответы. Видеокарта NVIDIA ускорит ответы.".into()
         } else {
             "Запускает модель, которая пишет ответы. Видеокарты NVIDIA не найдено, ответы будут считаться на процессоре.".into()
@@ -423,6 +432,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn llama_without_nvidia_downloads_only_cpu_build() {
         let dir = tmp("nonvidia");
         let storage = Storage::open(dir.clone()).unwrap();

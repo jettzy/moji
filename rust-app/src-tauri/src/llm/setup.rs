@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::install::{self, InstallError};
 use super::models::{CATALOG, DEFAULT_MODEL, LlmChoice, LlmModel, list_ollama_models, resolve};
-use super::server::Build;
+use super::server::{Build, gpu_supported};
 use crate::transcribe::models::ModelError;
 use crate::transcribe::whisper::DeviceMode;
 
@@ -131,13 +131,21 @@ impl Plan {
 /// - «Только CPU»: CPU-сборка; «Только GPU»: CUDA-сборка;
 /// - «Авто»: если нет ни одной сборки, обе (CUDA для видеокарты, CPU как запасная; CPU
 ///   занимает 24 МБ), иначе ничего: работает та, что есть.
+/// На macOS arm64 один runtime обслуживает CPU и Metal, поэтому «Авто» скачивает его один раз.
+/// На macOS x64 «Только GPU» ничего не скачивает: этот режим не поддерживается,
+/// и запуск возвращает NoCudaBuild вместо незаметной подмены на CPU.
 pub fn missing_builds(llama_base: &Path, mode: DeviceMode) -> Vec<Build> {
     let have = |b| install::is_installed(llama_base, b);
+    if !gpu_supported() {
+        return if matches!(mode, DeviceMode::GpuOnly) || have(Build::Cpu) { vec![] } else { vec![Build::Cpu] };
+    }
     match mode {
         DeviceMode::CpuOnly => if have(Build::Cpu) { vec![] } else { vec![Build::Cpu] },
         DeviceMode::GpuOnly => if have(Build::Cuda) { vec![] } else { vec![Build::Cuda] },
         DeviceMode::Auto => {
-            if have(Build::Cuda) || have(Build::Cpu) { vec![] } else { vec![Build::Cuda, Build::Cpu] }
+            if have(Build::Cuda) || have(Build::Cpu) { vec![] }
+            else if cfg!(target_os = "macos") { vec![Build::Cuda] }
+            else { vec![Build::Cuda, Build::Cpu] }
         }
     }
 }
@@ -265,6 +273,24 @@ mod tests {
     }
 
     #[test]
+    fn macos_plans_one_runtime_and_reuses_it_across_modes() {
+        if !cfg!(target_os = "macos") { return; }
+        let llama = tmp_dir("shared-runtime");
+        assert_eq!(missing_builds(&llama, DeviceMode::CpuOnly), vec![Build::Cpu]);
+        assert_eq!(missing_builds(&llama, DeviceMode::Auto), if gpu_supported() { vec![Build::Cuda] } else { vec![Build::Cpu] });
+        assert_eq!(missing_builds(&llama, DeviceMode::GpuOnly), if gpu_supported() { vec![Build::Cuda] } else { vec![] });
+        for build in [Build::Cpu, Build::Cuda] {
+            fake_build(&llama, build);
+            if gpu_supported() || build == Build::Cpu {
+                for mode in [DeviceMode::Auto, DeviceMode::CpuOnly, DeviceMode::GpuOnly] {
+                    assert!(missing_builds(&llama, mode).is_empty(), "{build:?}: {mode:?}");
+                }
+            }
+            fs::remove_dir_all(&llama).unwrap();
+        }
+    }
+
+    #[test]
     fn ollama_models_come_first_and_gemma_is_preferred_embeddings_hidden() {
         let (models, ollama) = (tmp_dir("o1-m"), tmp_dir("o1-o"));
         fake_ollama(&ollama, "gemma4", "12b", 7_000);
@@ -314,7 +340,7 @@ mod tests {
     fn nothing_to_download_when_ollama_model_and_a_build_exist() {
         let (llama, models, ollama) = (tmp_dir("n-l"), tmp_dir("n-m"), tmp_dir("n-o"));
         fake_ollama(&ollama, "gemma4", "12b", 7_000);
-        fake_build(&llama, Build::Cuda);
+        fake_build(&llama, if gpu_supported() { Build::Cuda } else { Build::Cpu });
         let choice = LlmChoice::Ollama("gemma4:12b".into());
         for mode in [DeviceMode::Auto, DeviceMode::GpuOnly] {
             let p = plan(&choice, mode, &llama, &models, Some(&ollama));
@@ -323,8 +349,9 @@ mod tests {
         assert!(ready_model(&choice, &models, Some(&ollama)).is_some());
         // «Только CPU» без CPU-сборки: докачать нужно только её (24 МБ), модель не трогаем.
         let p = plan(&choice, DeviceMode::CpuOnly, &llama, &models, Some(&ollama));
-        assert_eq!((p.builds.clone(), p.model), (vec![Build::Cpu], None));
-        assert_eq!(p.bytes, 24_216_877);
+        let expected = if cfg!(target_os = "macos") { vec![] } else { vec![Build::Cpu] };
+        assert_eq!((p.builds.clone(), p.model), (expected.clone(), None));
+        assert_eq!(p.bytes, expected.iter().flat_map(|b| install::artifacts(*b)).map(|a| a.size).sum::<u64>());
     }
 
     #[test]
@@ -332,17 +359,25 @@ mod tests {
         let (llama, models) = (tmp_dir("p-l"), tmp_dir("p-m"));
         let choice = LlmChoice::Catalog("gemma-4-e4b".into());
         let p = plan(&choice, DeviceMode::Auto, &llama, &models, None);
-        assert_eq!(p.builds, vec![Build::Cuda, Build::Cpu]);
+        let expected = if !gpu_supported() { vec![Build::Cpu] }
+            else if cfg!(target_os = "macos") { vec![Build::Cuda] }
+            else { vec![Build::Cuda, Build::Cpu] };
+        assert_eq!(p.builds, expected);
         assert_eq!(p.model.map(|m| m.id), Some("gemma-4-e4b"));
-        let builds: u64 = [Build::Cuda, Build::Cpu].iter().flat_map(|b| install::artifacts(*b)).map(|a| a.size).sum();
+        let builds: u64 = expected.iter().flat_map(|b| install::artifacts(*b)).map(|a| a.size).sum();
         assert_eq!(p.bytes, builds + 4_215_695_776);
+        if cfg!(target_os = "macos") {
+            assert_eq!(builds, if gpu_supported() { 16_287_962 } else { 12_022_765 });
+            let artifacts: Vec<_> = p.builds.iter().flat_map(|b| install::artifacts(*b)).collect();
+            assert_eq!(artifacts.len(), 1, "один архив — один элемент суммарного прогресса");
+        }
         assert!(!p.is_empty());
 
         // Одна из сборок стоит: в «Авто» её достаточно.
         fake_build(&llama, Build::Cpu);
         assert!(missing_builds(&llama, DeviceMode::Auto).is_empty());
-        // «Только GPU» требует CUDA-сборку.
-        assert_eq!(missing_builds(&llama, DeviceMode::GpuOnly), vec![Build::Cuda]);
+        // На macOS arm64 установленный CPU runtime содержит Metal; x64 не поддерживает GPU.
+        assert_eq!(missing_builds(&llama, DeviceMode::GpuOnly), if cfg!(target_os = "macos") { vec![] } else { vec![Build::Cuda] });
 
         // Модель скачана: в плане остаётся только то, чего нет.
         let _model_file = fake_catalog_model(&models, &super::super::models::GEMMA_E4B);
@@ -353,7 +388,7 @@ mod tests {
     #[test]
     fn missing_ollama_or_file_choice_is_never_replaced_by_a_download() {
         let (llama, models) = (tmp_dir("m-l"), tmp_dir("m-m"));
-        fake_build(&llama, Build::Cuda);
+        fake_build(&llama, if gpu_supported() { Build::Cuda } else { Build::Cpu });
         for choice in [LlmChoice::Ollama("нет:1b".into()), LlmChoice::File(models.join("нет.gguf"))] {
             let p = plan(&choice, DeviceMode::Auto, &llama, &models, None);
             assert!(p.is_empty(), "{choice:?}");

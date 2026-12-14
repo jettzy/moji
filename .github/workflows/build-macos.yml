@@ -1,0 +1,89 @@
+name: Сборка macOS DMG
+
+on:
+  pull_request:
+    paths:
+      - 'rust-app/**'
+      - 'primitives/**'
+      - 'serega/**'
+      - 'scripts/*macos*'
+      - '.github/workflows/build-macos.yml'
+      - 'VERSION'
+      - 'THIRD-PARTY-NOTICES.md'
+  push:
+    branches: [main]
+    paths:
+      - 'rust-app/**'
+      - 'primitives/**'
+      - 'serega/**'
+      - 'scripts/*macos*'
+      - '.github/workflows/build-macos.yml'
+      - 'VERSION'
+      - 'THIRD-PARTY-NOTICES.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: DMG ${{ matrix.arch }} (ad hoc, без нотариализации)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Проверено по actions/runner-images: macos-15 = arm64, -intel = x64.
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.macos-build/target
+      GGML_METAL_EMBED_LIBRARY: 'ON'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: rust-app/package-lock.json
+      - name: Нативная архитектура и Rust
+        shell: bash
+        run: |
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add '${{ matrix.target }}'
+          # FFmpeg собирается из исходников без Homebrew ffmpeg (GPL).
+          brew install cmake ninja pkg-config
+      - name: Контракт упаковки
+        run: node --test scripts/macos.test.mjs scripts/workflows.test.mjs rust-app/src-tauri/src/llm/platform.test.mjs
+      - name: Сборка и проверка подключённого DMG
+        shell: bash
+        run: bash scripts/build-macos.sh
+      - name: DMG, исходники FFmpeg и результаты проверки
+        uses: actions/upload-artifact@v4
+        with:
+          name: moji-macos-${{ matrix.arch }}-unsigned-${{ github.sha }}
+          path: artifacts/macos/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Диагностика неудачной сборки
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-failure-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            artifacts/macos/
+            .macos-build/ffmpeg-build/ffbuild/config.log
+          if-no-files-found: warn
+          retention-days: 7

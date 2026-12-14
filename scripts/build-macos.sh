@@ -22,6 +22,10 @@ mkdir -p "$runtime" "$MACOS_BUILD_DIR" "$root/artifacts/macos"
 # Очищаем только генерируемый платформенный каталог, не Windows runtime.
 find "$runtime" -mindepth 1 -maxdepth 1 -type f -delete
 cp THIRD-PARTY-NOTICES.md "$runtime/THIRD-PARTY-NOTICES.txt"
+if [[ "$arch" == x86_64 ]]; then
+  bash scripts/build-onnx-macos.sh
+  source "$MACOS_BUILD_DIR/onnxruntime/ort-env.sh"
+fi
 bash scripts/build-ffmpeg-macos.sh
 cp "$MACOS_BUILD_DIR/ffmpeg/"*.txt "$runtime/"
 cd rust-app

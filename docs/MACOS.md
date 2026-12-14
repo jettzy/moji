@@ -68,6 +68,67 @@ Cargo, проверяет Mach-O через `lipo`, читает зависим�
 ad hoc подпись; затем заново подписывается и проверяется целиком `.app`.
 Metal-шейдеры whisper встраиваются в бинарник (`GGML_METAL_EMBED_LIBRARY=ON`).
 
+## Intel: ONNX Runtime из исходников
+
+Для Intel `scripts/build-macos.sh` дополнительно вызывает
+`scripts/build-onnx-macos.sh`. Версии Rust/npm не меняются, семантический поиск
+остаётся включён. Закреплённый в `Cargo.lock` **ort-sys 2.0.0-rc.15** использует
+**ONNX Runtime 1.31.0**: это проверяется по `build/download/dist.tsv` настоящего
+crate, SHA-256 которого сверяется с `Cargo.lock`. В этой таблице нет Intel macOS
+prebuilt. Поэтому используется официальный исходный тег
+[`v1.31.0`](https://github.com/microsoft/onnxruntime/tree/402979ac1bef89dcd55add41eaa7277c407599eb),
+зафиксированный коммитом `402979ac1bef89dcd55add41eaa7277c407599eb`; несовпадение
+тега/версии приводит к ошибке, не к молчаливому downgrade.
+
+Нужен **настоящий Intel Mac**, Python **3.11+**, CMake **3.28+**, Ninja и Apple
+Clang. Rosetta/cross-build не поддерживаются этим скриптом. Он получает recursive
+submodules и запускает официальный `tools/ci_build/build.py --update --build
+--config Release --osx_arch x86_64` с Ninja. Собирается полноценный CPU backend,
+без reduced/minimal ops, shared ORT, CoreML/WebGPU, telemetry и upstream unit tests.
+Отдельный venv устанавливает `flatbuffers` (пакет из официальных Python
+requirements); весь wheel/pybind requirements с NumPy/ONNX здесь не нужен,
+поскольку Python API и wheel не собираются. Cargo-тесты самого приложения
+по-прежнему запускаются без исключения поиска. Число C++ build jobs по умолчанию —
+3, можно задать `ONNX_BUILD_JOBS`.
+
+Сохраняется оригинальная структура static archives и `_deps` от Ninja.
+`ORT_LIB_PATH` и `ORT_LIB_LOCATION` оба указывают на
+`.macos-build/onnxruntime/build/Release`, `ORT_LIB_PROFILE` **пустой**:
+передача `Release` повторно заставляет первую ветвь `ort-sys` искать зависимости
+в неверных `_deps/*-build/Release`. `ORT_PREFER_DYNAMIC_LINK=0` и
+`ORT_SKIP_DOWNLOAD=1` исключают fallback на другой runtime. Линковочные директивы
+для архивов ONNX/protobuf/Abseil/re2/cpuinfo и системных frameworks выдаёт настоящий
+`build.rs` закреплённого `ort-sys`, а не вручную составленный список.
+
+Перед Tauri отдельный Rust consumer этого же crate должен реально слинковаться,
+подтвердить версию `1.31.0`, CPU provider и создание сессии из upstream
+`mul_1.onnx`; `lipo` проверяет x86_64, а `otool -L` — отсутствие ONNX dylib.
+Только после этого создаётся `onnxruntime/ort-env.sh`. Статическая линковка
+fastembed не добавляет второй `libonnxruntime*.dylib` рядом с собственным runtime
+sherpa-onnx; **старый dylib sherpa не используется как замена ORT для fastembed**.
+Пути/подпись и совместный запуск с sherpa всё равно проверяются общим native
+preflight и smoke из DMG. ARM-ветка этим путём не затронута.
+
+Конфигурация, submodule revisions, CMakeCache и результаты probe сохраняются в
+`artifacts/macos/onnxruntime/`; при ошибке туда копируются уже доступные логи.
+Checkout и полные build outputs остаются в `.macos-build/onnxruntime/`.
+Диагностика, доступная и на Linux:
+
+```bash
+bash scripts/build-onnx-macos.sh --print-config
+bash scripts/build-onnx-macos.sh --fetch-only
+python3 -m unittest scripts/test_onnx_macos.py -v
+# Дополнительный harness настоящего build.rs и typecheck probe:
+ONNX_ORT_SYS_SOURCE="$PWD/.macos-build/onnxruntime/crate/ort-sys-2.0.0-rc.15" \
+  python3 -m unittest scripts/test_onnx_macos.py -v
+```
+
+`--fetch-only` действительно получает и проверяет исходники, но **не доказывает
+успешную нативную сборку**. Linux harness проверяет emit/link-контракт на явно
+тестовых archive fixtures и типы C API без линковки, не Mach-O. Intel source-build,
+совместимость inference fastembed/sherpa и Intel DMG требуют отдельного зелёного
+нативного запуска; результаты ARM нельзя считать проверкой Intel.
+
 ## Проверки и ограничения
 
 До формирования `.app` выполняются Rust-тесты библиотеки в release с теми же

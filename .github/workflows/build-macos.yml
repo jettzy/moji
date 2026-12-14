@@ -64,9 +64,16 @@ jobs:
           rustup default stable
           rustup target add '${{ matrix.target }}'
           # FFmpeg собирается из исходников без Homebrew ffmpeg (GPL).
-          brew install cmake ninja pkg-config
+          # На Intel Homebrew больше не выпускает bottles: не пересобираем
+          # уже установленные инструменты ради обновления (первый CI потратил >20 минут).
+          for tool in cmake ninja pkg-config; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "$tool"
+            fi
+            "$tool" --version
+          done
       - name: Контракт упаковки
-        run: node --test scripts/macos.test.mjs scripts/workflows.test.mjs rust-app/src-tauri/src/llm/platform.test.mjs
+        run: node --test scripts/macos.test.mjs scripts/macos-link-runtime.test.mjs scripts/workflows.test.mjs rust-app/src-tauri/src/llm/platform.test.mjs
       - name: Сборка и проверка подключённого DMG
         shell: bash
         run: bash scripts/build-macos.sh

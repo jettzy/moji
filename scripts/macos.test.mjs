@@ -41,6 +41,13 @@ test('FFmpeg включает закреплённый LGPL MP3-кодер бе�
     '--disable-shared', '--enable-static', 'lame-LICENSE.txt', 'lame-SOURCE.txt',
     'lame-source.tar.gz', 'lame-config.log', 'lame-build.txt']) assert.ok(script.includes(token), token);
 });
+test('CI использует готовые инструменты Intel, не запускает их обновление из исходников', () => {
+  const workflow = read('.github/workflows/build-macos.yml');
+  assert.ok(workflow.includes('if ! command -v "$tool"'));
+  assert.ok(workflow.includes('HOMEBREW_NO_INSTALL_UPGRADE=1'));
+  assert.ok(!workflow.includes('brew install cmake ninja pkg-config'));
+});
+
 test('ресурсы Windows отделены от macOS без изменения контракта заглушек', () => {
   assert.deepEqual(config('tauri.conf.json').bundle.resources, {});
   assert.deepEqual(config('tauri.windows.conf.json').bundle.resources, {

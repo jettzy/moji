@@ -12,6 +12,39 @@ fn main() {
     tauri_build::build();
     copy_sherpa_dlls_for_tests();
     delay_load_cublas();
+    link_macos_clang_runtime();
+}
+
+/// CoreML в готовом ONNX Runtime вызывает ___isPlatformVersionAtLeast.
+/// При LTO Rust может удалить свою реализацию: подключаем архив Apple Clang
+/// для всех целей Cargo, включая библиотеку и тесты (pykeio/ort#681).
+fn link_macos_clang_runtime() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    let output = std::process::Command::new("xcrun")
+        .args(["clang", "--print-resource-dir"])
+        .output()
+        .expect("не удалось выполнить xcrun clang --print-resource-dir");
+    let resource = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "xcrun clang --print-resource-dir завершился с {}\nstdout: {}\nstderr: {}",
+        output.status,
+        resource,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let native = PathBuf::from(resource.trim()).join("lib/darwin");
+    let archive = native.join("libclang_rt.osx.a");
+    assert!(
+        archive.is_file(),
+        "не найден архив Apple Clang {} (xcrun clang --print-resource-dir)\nstdout: {}\nstderr: {}",
+        archive.display(),
+        resource,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("cargo:rustc-link-search=native={}", native.display());
+    println!("cargo:rustc-link-lib=static=clang_rt.osx");
 }
 
 /// cuBLAS (≈550 МБ) в установщик не входит: приложение скачивает её при первом запуске.

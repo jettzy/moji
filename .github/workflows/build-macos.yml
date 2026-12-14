@@ -74,6 +74,8 @@ jobs:
           done
       - name: Контракт упаковки
         run: node --test scripts/macos.test.mjs scripts/macos-link-runtime.test.mjs scripts/workflows.test.mjs rust-app/src-tauri/src/llm/platform.test.mjs
+      - name: Регрессии упаковки dylib
+        run: python3 -m unittest discover -s scripts -p 'test_macos_staging.py' -v
       - name: Сборка и проверка подключённого DMG
         shell: bash
         run: bash scripts/build-macos.sh

@@ -33,9 +33,13 @@ def digest(path):
 
 def stage(binary, ffmpeg, destination, search, arch):
     destination.mkdir(parents=True, exist_ok=True)
+    destination_root = destination.resolve()
     index = {}
     for directory in search:
         for path in directory.rglob('*.dylib'):
+            # Результат предыдущего staging уже переписан и подписан: это не исходник.
+            if path.resolve().is_relative_to(destination_root):
+                continue
             index.setdefault(path.name, []).append(path.resolve())
     executable_dir = binary.parent
     visited = {}
@@ -100,6 +104,8 @@ def stage(binary, ffmpeg, destination, search, arch):
     for directory in search:
         seeds.update(directory.glob('*.dylib'))
     for path in sorted(seeds):
+        if path.resolve().is_relative_to(destination_root):
+            continue
         visit(path, destination / path.name)
     if not any('sherpa-onnx-c-api' in p.name for p in output):
         raise RuntimeError('Не найдена обязательная библиотека sherpa-onnx-c-api')

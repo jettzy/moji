@@ -28,6 +28,12 @@ class OnnxMacosTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('нативный Intel Mac', result.stderr)
 
+    def test_lipo_architecture_check_places_input_before_variadic_arch_list(self):
+        import shlex
+        lines = [line for line in SCRIPT.read_text().splitlines() if line.startswith('xcrun lipo ')]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(shlex.split(lines[0]), ['xcrun', 'lipo', '$probe_binary', '-verify_arch', 'x86_64'])
+
     def test_source_build_contract_preserves_full_cpu_and_static_ort_layout(self):
         source = SCRIPT.read_text()
         for required in ('--fetch-only', 'git submodule update --init --recursive',

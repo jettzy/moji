@@ -214,7 +214,7 @@ CARGO_TARGET_DIR="$work/probe-target" cargo run --locked --release \
   --manifest-path "$probe/Cargo.toml" --target x86_64-apple-darwin \
   -- "$source_dir/onnxruntime/test/testdata/mul_1.onnx" 2>&1 | tee "$work/probe.log"
 probe_binary="$work/probe-target/x86_64-apple-darwin/release/moji-onnx-probe"
-xcrun lipo -verify_arch x86_64 "$probe_binary"
+xcrun lipo "$probe_binary" -verify_arch x86_64
 xcrun otool -L "$probe_binary" | tee "$work/probe-dylibs.txt"
 if grep -i 'onnxruntime.*dylib' "$work/probe-dylibs.txt"; then
   echo 'Ошибка: probe слинкован с динамическим ONNX Runtime вместо static source-build' >&2; exit 1;

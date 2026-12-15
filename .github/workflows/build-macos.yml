@@ -7,6 +7,8 @@ on:
       - 'primitives/**'
       - 'serega/**'
       - 'scripts/*macos*'
+      - 'scripts/onnx_static_closure.py'
+      - 'scripts/fixtures/**'
       - '.github/workflows/build-macos.yml'
       - 'VERSION'
       - 'THIRD-PARTY-NOTICES.md'
@@ -17,6 +19,8 @@ on:
       - 'primitives/**'
       - 'serega/**'
       - 'scripts/*macos*'
+      - 'scripts/onnx_static_closure.py'
+      - 'scripts/fixtures/**'
       - '.github/workflows/build-macos.yml'
       - 'VERSION'
       - 'THIRD-PARTY-NOTICES.md'
@@ -72,6 +76,20 @@ jobs:
             fi
             "$tool" --version
           done
+      - name: Отпечаток инструментов Intel
+        if: matrix.arch == 'x86_64'
+        id: onnx-cache
+        shell: bash
+        run: |
+          fingerprint="$({ xcrun clang --version; cmake --version; python3 --version; rustc -Vv; } | shasum -a 256 | cut -d ' ' -f 1)"
+          echo "prefix=onnx-source-v1-${{ matrix.target }}-${fingerprint}-${{ hashFiles('rust-app/src-tauri/Cargo.lock') }}-" >> "$GITHUB_OUTPUT"
+      - name: Восстановление исходной сборки ONNX
+        if: matrix.arch == 'x86_64'
+        uses: actions/cache/restore@v4
+        with:
+          path: .macos-build/onnxruntime
+          key: ${{ steps.onnx-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.onnx-cache.outputs.prefix }}
       - name: Контракт упаковки
         run: node --test scripts/macos.test.mjs scripts/macos-link-runtime.test.mjs scripts/workflows.test.mjs rust-app/src-tauri/src/llm/platform.test.mjs
       - name: Регрессии упаковки dylib
@@ -94,5 +112,16 @@ jobs:
           path: |
             artifacts/macos/
             .macos-build/ffmpeg-build/ffbuild/config.log
+            .macos-build/onnxruntime/build/Release/CMakeCache.txt
+            .macos-build/onnxruntime/build.log
+            .macos-build/onnxruntime/probe.log
           if-no-files-found: warn
           retention-days: 7
+      # Даже неуспешный probe не должен заставлять заново компилировать ORT.
+      # Это кэш промежуточных файлов, не свидетельство успешной сборки.
+      - name: Сохранение исходной сборки ONNX
+        if: always() && matrix.arch == 'x86_64' && steps.onnx-cache.outputs.prefix != '' && hashFiles('.macos-build/onnxruntime/config.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .macos-build/onnxruntime
+          key: ${{ steps.onnx-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}

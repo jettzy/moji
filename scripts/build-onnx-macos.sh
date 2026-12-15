@@ -45,7 +45,8 @@ onnx_failure() {
   echo "ONNX source-build остановлен (строка $line); конфигурация/исходники: $work" >&2
   mkdir -p "$diagnostics" || true
   for file in "$work/config.json" "$work/submodules.txt" "$work/build.log" \
-              "$work/probe.log" "$work/probe-dylibs.txt" "$work/build/Release/CMakeCache.txt"; do
+              "$work/probe.log" "$work/probe-dylibs.txt" "$work/build/Release/CMakeCache.txt" \
+              "$work/static-link-directives.txt" "$work/static-closure.json"; do
     [[ ! -f "$file" ]] || cp "$file" "$diagnostics/" || true
   done
   return "$status"
@@ -99,7 +100,7 @@ if [[ "$fetch_only" == --fetch-only ]]; then
   echo "Проверены настоящий crate (Cargo.lock SHA-256), dist ONNX $version, commit $commit и submodules; компиляция НЕ выполнялась."
   exit 0
 fi
-for tool in cmake ninja clang cargo xcrun; do
+for tool in cmake ninja clang cargo rustc xcrun; do
   command -v "$tool" || { echo "Отсутствует инструмент: $tool" >&2; exit 1; }
 done
 cmake --version
@@ -133,14 +134,32 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
     onnxruntime_USE_COREML=OFF onnxruntime_USE_WEBGPU=OFF \
     onnxruntime_BUILD_SHARED_LIB=OFF \
   2>&1 | tee "$work/build.log"
+# re2 — обычная compiled static library, НЕ header-only. Upstream FetchContent
+# объявляет её EXCLUDE_FROM_ALL: static ORT targets берут headers, но не линкуют
+# dependency closure. ort-sys всё равно требует libre2.a — строим явный target.
+cmake --build "$work/build/Release" --config Release --target re2 \
+  --parallel "${ONNX_BUILD_JOBS:-3}" 2>&1 | tee -a "$work/build.log"
 export ORT_LIB_LOCATION="$work/build/Release"
 # ORT_LIB_PATH имеет приоритет над LOCATION; задаём оба явно.
 export ORT_LIB_PATH="$ORT_LIB_LOCATION"
-# Важно: LOCATION уже указывает на Release. Непустой PROFILE заставит первую
-# ветвь ort-sys искать _deps/*-build/Release вместо Ninja _deps/*-build.
+# LOCATION уже указывает на Release. Непустой PROFILE пропускает первые
+# layouts (нет Release/Release/libonnxruntime_common.a), затем fallback ищет
+# ../_deps вместо настоящего Release/_deps. Пустой PROFILE чинит layout,
+# но НЕ создаёт отсутствующие EXCLUDE_FROM_ALL архивы (например re2).
 export ORT_LIB_PROFILE=''
 export ORT_PREFER_DYNAMIC_LINK=0
 export ORT_SKIP_DOWNLOAD=1
+# Исполняем настоящий build.rs проверенного crate (без download/pkg-config
+# features): его полный список link directives — контракт, не ручная копия.
+rustc --edition=2024 -Adead_code "$ort_source/build/main.rs" -o "$work/ort-link-contract"
+TARGET=x86_64-apple-darwin CARGO_CFG_TARGET_OS=macos CARGO_CFG_TARGET_ARCH=x86_64 \
+  "$work/ort-link-contract" > "$work/static-link-directives.txt"
+# Проверяем ВСЕ requested архивы одновременно; передаём реальные search paths
+# и дополнение transitive closure (например absl_civil_time/tracing_internal),
+# которых нет в списке ort-sys. Никаких заглушек и изменений third-party crate.
+python3 "$root/scripts/onnx_static_closure.py" "$ORT_LIB_PATH" \
+  "$work/static-link-directives.txt" "$work/static-closure-env.sh" > "$work/static-closure.json"
+source "$work/static-closure-env.sh"
 # Отдельный настоящий consumer использует именно build.rs проверенного ort-sys.
 # Он обнаружит неполное static dependency closure до долгой сборки Tauri.
 probe="$work/probe"
@@ -203,9 +222,11 @@ fi
 # Создаём env только после успешной реальной линковки, проверки версии/CPU session.
 printf "export ORT_LIB_LOCATION=%q\nexport ORT_LIB_PATH=%q\nexport ORT_LIB_PROFILE=''\nexport ORT_PREFER_DYNAMIC_LINK=0\nexport ORT_SKIP_DOWNLOAD=1\n" \
   "$ORT_LIB_LOCATION" "$ORT_LIB_PATH" > "$work/ort-env.sh"
+cat "$work/static-closure-env.sh" >> "$work/ort-env.sh"
 mkdir -p "$root/artifacts/macos/onnxruntime"
 cp "$work/config.json" "$work/submodules.txt" "$work/build/Release/CMakeCache.txt" \
-  "$work/probe.log" "$work/probe-dylibs.txt" "$root/artifacts/macos/onnxruntime/"
+  "$work/probe.log" "$work/probe-dylibs.txt" "$work/static-link-directives.txt" \
+  "$work/static-closure.json" "$root/artifacts/macos/onnxruntime/"
 cp "$source_dir/LICENSE" "$root/artifacts/macos/onnxruntime/LICENSE.txt"
 # Скрипт source-build и checkout остаются в MACOS_BUILD_DIR для диагностики/повтора.
 echo "ONNX Runtime $version: проверен static CPU consumer; env: $work/ort-env.sh"

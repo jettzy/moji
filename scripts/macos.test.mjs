@@ -48,6 +48,17 @@ test('CI использует готовые инструменты Intel, не 
   assert.ok(!workflow.includes('brew install cmake ninja pkg-config'));
 });
 
+test('Intel сохраняет исходную сборку ONNX даже после сбоя probe', () => {
+  const workflow = read('.github/workflows/build-macos.yml');
+  assert.ok(workflow.includes('actions/cache/restore@v4'));
+  assert.ok(workflow.includes('actions/cache/save@v4'));
+  assert.match(workflow, /if:.*always\(\).*x86_64/);
+  assert.ok(workflow.includes('path: .macos-build/onnxruntime'));
+  assert.ok(workflow.includes('.macos-build/onnxruntime/build/Release/CMakeCache.txt'));
+  assert.ok(workflow.includes("'scripts/onnx_static_closure.py'"));
+  assert.ok(workflow.includes("'scripts/fixtures/**'"));
+});
+
 test('ресурсы Windows отделены от macOS без изменения контракта заглушек', () => {
   assert.deepEqual(config('tauri.conf.json').bundle.resources, {});
   assert.deepEqual(config('tauri.windows.conf.json').bundle.resources, {

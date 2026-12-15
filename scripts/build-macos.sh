@@ -45,9 +45,12 @@ python3 scripts/stage-runtime-macos.py --binary "$MACOS_BUILD_DIR/preflight/moji
   --ffmpeg "$MACOS_BUILD_DIR/ffmpeg/bin/ffmpeg" --destination "$runtime" \
   --search "$profile" --search "$CARGO_TARGET_DIR" --arch "$arch" | tee artifacts/macos/native-preflight.txt
 cd rust-app
-bundle_features=()
-[[ "$arch" != arm64 ]] || bundle_features=(--features metal)
-npm run tauri -- bundle --target "$target" --bundles app "${bundle_features[@]}"
+# В системном Bash 3.2 пустой массив с nounset считается неинициализированным.
+if [[ "$arch" == arm64 ]]; then
+  npm run tauri -- bundle --target "$target" --bundles app --features metal
+else
+  npm run tauri -- bundle --target "$target" --bundles app
+fi
 cd "$root"
 app="$profile/bundle/macos/moji.app"
 [[ -f "$app/Contents/MacOS/moji" ]]

@@ -59,6 +59,14 @@ test('Intel сохраняет исходную сборку ONNX даже по�
   assert.ok(workflow.includes("'scripts/fixtures/**'"));
 });
 
+test('bundle не использует пустой массив под nounset системного Bash 3.2', () => {
+  const build = read('scripts/build-macos.sh');
+  assert.ok(!build.includes('bundle_features=('), 'Пустой массив с set -u ломается в Bash 3.2');
+  assert.ok(build.includes('if [[ "$arch" == arm64 ]]; then'));
+  assert.ok(build.includes('npm run tauri -- bundle --target "$target" --bundles app --features metal'));
+  assert.match(build, /else\s+npm run tauri -- bundle --target "\$target" --bundles app\s+fi/);
+});
+
 test('ресурсы Windows отделены от macOS без изменения контракта заглушек', () => {
   assert.deepEqual(config('tauri.conf.json').bundle.resources, {});
   assert.deepEqual(config('tauri.windows.conf.json').bundle.resources, {

@@ -4,6 +4,19 @@ import test from 'node:test';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
+test('Windows готовит черновик релиза версии, не заменяя опубликованный релиз', () => {
+  const workflow = read('.github/workflows/build-exe.yml');
+  assert.match(workflow, /^\s+tags: \['v\*'\]$/m);
+  assert.match(workflow, /\$tag = "v\$version"/);
+  assert.match(workflow, /\$env:GITHUB_REF -cne "refs\/tags\/\$tag"/);
+  assert.match(workflow, /gh release create \$tag moji-setup\.exe --title "Moji \$version" .*--verify-tag --draft/);
+  assert.doesNotMatch(workflow, /gh release (?:delete|upload|edit)\b/);
+});
+
+test('macOS собирает установщики для того же тега релиза', () => {
+  assert.match(read('.github/workflows/build-macos.yml'), /^\s+tags: \['v\*'\]$/m);
+});
+
 test('FFmpeg закреплён на проверенном LGPL-архиве, лицензии и релиз указывают его исходники', () => {
   const stage = read('scripts/stage-runtime.ps1');
   assert.ok(stage.includes('ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-8.1'));

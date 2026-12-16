@@ -11,6 +11,23 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$MACOS_BUILD_DIR/target}"
 export GGML_METAL_EMBED_LIBRARY=ON
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-headerpad_max_install_names"
 arch="$(uname -m)"
+stage_started=$SECONDS
+report_stage() {
+  printf 'Этап %s: %s с\n' "$1" "$((SECONDS - stage_started))"
+  stage_started=$SECONDS
+}
+ffmpeg_cache_ready() {
+  [[ "${MOJI_FFMPEG_CACHE_HIT:-}" == true ]] || return 1
+  local ffmpeg="$MACOS_BUILD_DIR/ffmpeg/bin/ffmpeg" file
+  [[ -x "$ffmpeg" && -s "$ffmpeg" ]] || return 1
+  for file in ffmpeg-LICENSE.txt ffmpeg-SOURCE.txt lame-LICENSE.txt lame-NOTICE.txt lame-SOURCE.txt; do
+    [[ -s "$MACOS_BUILD_DIR/ffmpeg/$file" ]] || return 1
+  done
+  for file in ffmpeg-source.tar.gz lame-source.tar.gz lame-build.txt lame-config.log config.log config.h; do
+    [[ -s "$root/artifacts/macos/$file" ]] || return 1
+  done
+  "$ffmpeg" -L >/dev/null
+}
 features=(--no-default-features)
 case "$arch" in
   arm64) target=aarch64-apple-darwin; features+=(--features metal) ;;
@@ -25,12 +42,19 @@ cp THIRD-PARTY-NOTICES.md "$runtime/THIRD-PARTY-NOTICES.txt"
 if [[ "$arch" == x86_64 ]]; then
   bash scripts/build-onnx-macos.sh
   source "$MACOS_BUILD_DIR/onnxruntime/ort-env.sh"
+  report_stage ONNX
 fi
-bash scripts/build-ffmpeg-macos.sh
+if ! ffmpeg_cache_ready; then
+  bash scripts/build-ffmpeg-macos.sh
+else
+  printf '%s\n' 'FFmpeg и лицензионные материалы восстановлены из кэша.'
+fi
+report_stage FFmpeg
 cp "$MACOS_BUILD_DIR/ffmpeg/"*.txt "$runtime/"
 cd rust-app
 npm ci
 npm run tauri -- build --target "$target" --no-bundle -- "${features[@]}" --locked
+report_stage 'Tauri и Rust'
 profile="$CARGO_TARGET_DIR/$target/release"
 # Тесты Cargo ещё не упакованы: путь к реальным dylib нужен только этому запуску.
 (cd src-tauri && DYLD_LIBRARY_PATH="$profile${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
@@ -38,6 +62,7 @@ profile="$CARGO_TARGET_DIR/$target/release"
 # Настоящий upstream llama-server: скачивание с проверкой SHA, распаковка и --version.
 (cd src-tauri && DYLD_LIBRARY_PATH="$profile${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
   cargo test --locked --lib --release --target "$target" "${features[@]}" real_llama_install -- --ignored --nocapture)
+report_stage 'Rust-тесты и llama-server'
 cd "$root"
 mkdir -p "$MACOS_BUILD_DIR/preflight"
 cp "$profile/moji" "$MACOS_BUILD_DIR/preflight/moji"
@@ -79,3 +104,4 @@ hdiutil detach "$mount"
 trap - EXIT
 shasum -a 256 "$image" > "$image.sha256"
 printf '%s\n' "ad hoc unsigned; not notarized; commit $(git rev-parse HEAD); $target" > artifacts/macos/BUILD.txt
+report_stage 'Упаковка и проверка DMG'

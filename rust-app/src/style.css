@@ -339,6 +339,8 @@ h1, h2, h3, p { margin: 0; }
 .record-title__input { flex: 1; min-width: 0; height: var(--h-lg); font-weight: var(--ui-title-24-font-weight); }
 
 .player { display: flex; align-items: center; gap: var(--ui-space-14); padding: var(--ui-space-12) var(--ui-space-16); border-radius: var(--r-card); background: var(--card); }
+.player__controls { display: flex; align-items: center; gap: var(--ui-space-4); flex: none; }
+.player__skip { border-radius: var(--r-pill); }
 .player__play { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent-fill); color: var(--on-accent); transition: transform .1s; }
 .player__play svg { fill: currentColor; }
 .player__play:active { transform: scale(.94); }

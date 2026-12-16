@@ -8,6 +8,8 @@ import { dropdown } from "../controls.js";
 
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 const RATE_KEY = "playbackRate";
+const BACK_SECONDS = 10;
+const FORWARD_SECONDS = 15;
 
 function savedRate() {
   try {
@@ -19,7 +21,7 @@ function savedRate() {
 }
 
 /** `onError(message)` — звук записи не открылся. */
-export function createPlayer({ durationMs, onTime, onError }) {
+export function createPlayer({ durationMs, waitForSource = false, onTime, onError }) {
   let audio = null;
   let failed = false;
   let playing = false;
@@ -34,7 +36,9 @@ export function createPlayer({ durationMs, onTime, onError }) {
   const total = h("span.t-subtitle.player__time", null, formatTime(durationMs));
   const playIcon = h("span.icon");
   const button = h("button.player__play", { type: "button", onclick: toggle, "aria-label": T.record.play }, playIcon);
-  const range = h("div.range", { onpointerdown: onPointer, role: "slider", tabIndex: 0, "aria-label": T.record.position, "aria-valuemin": 0, "aria-valuemax": Math.round(durationMs / 1000) }, h("div.range__track", null, fill), thumb);
+  const back = skipButton("back", "rotate-ccw", T.record.skipBack(BACK_SECONDS), -BACK_SECONDS);
+  const forward = skipButton("forward", "arrow-rotate", T.record.skipForward(FORWARD_SECONDS), FORWARD_SECONDS);
+  const range = h("div.range", { onpointerdown: onPointer, role: "slider", tabIndex: 0, "aria-label": T.record.position, "aria-valuemin": 0, "aria-valuemax": Math.round(durationMs / 1000), "aria-valuenow": 0 }, h("div.range__track", null, fill), thumb);
   range.addEventListener("keydown", (e) => {
     if (failed) return;
     if (e.key === "ArrowLeft") seek(position - 5000);
@@ -47,12 +51,28 @@ export function createPlayer({ durationMs, onTime, onError }) {
     value: String(rate),
     onChange: (value) => setRate(Number(value)),
   });
-  const el = h("div.player", null, button, current, range, total, speed);
+  const el = h("div.player", null, h("div.player__controls", null, back, button, forward), current, range, total, speed);
   setIcon();
+  updateSkipButtons();
+
+  function skipButton(direction, glyph, label, seconds) {
+    return h(`button.btn.btn--icon.player__skip.player__${direction}`, {
+      type: "button", title: label, "aria-label": label,
+      onclick: () => seek((audio ? audio.currentTime * 1000 : position) + seconds * 1000),
+    }, icon(glyph, 24));
+  }
 
   function setIcon() {
     playIcon.replaceChildren(icon(playing ? "pause" : "play", 24));
     button.setAttribute("aria-label", playing ? T.record.pause : T.record.play);
+  }
+
+  function updateSkipButtons() {
+    const unavailable = failed || (audio
+      ? audio.readyState < audio.HAVE_METADATA || !Number.isFinite(audio.duration)
+      : waitForSource);
+    back.disabled = unavailable || !(position > 0);
+    forward.disabled = unavailable || !(position < durationMs);
   }
 
   function render() {
@@ -61,6 +81,7 @@ export function createPlayer({ durationMs, onTime, onError }) {
     thumb.style.left = `${ratio * 100}%`;
     current.textContent = formatTime(position);
     range.setAttribute("aria-valuenow", Math.round(position / 1000));
+    updateSkipButtons();
     onTime?.(position);
   }
 
@@ -114,6 +135,7 @@ export function createPlayer({ durationMs, onTime, onError }) {
     pause();
     audio = null;
     button.disabled = true;
+    updateSkipButtons();
     button.title = message;
     range.setAttribute("aria-disabled", "true");
     el.classList.add("player--failed");
@@ -171,12 +193,31 @@ export function createPlayer({ durationMs, onTime, onError }) {
       const a = new Audio(src);
       audio = a;
       a.playbackRate = rate;
+      updateSkipButtons();
       const mine = (fn) => () => {
         if (audio === a) fn();
       };
       a.addEventListener("error", mine(() => fail()));
+      let metadataLoaded = false;
+      function syncDuration() {
+        if (Number.isFinite(a.duration)) {
+          durationMs = a.duration * 1000;
+          total.textContent = formatTime(durationMs);
+          range.setAttribute("aria-valuemax", Math.round(durationMs / 1000));
+        }
+      }
       // Позицию до загрузки данных браузер может не принять: ставим её, когда длительность известна.
-      a.addEventListener("loadedmetadata", mine(() => { a.currentTime = position / 1000; }));
+      a.addEventListener("loadedmetadata", mine(() => {
+        metadataLoaded = true;
+        syncDuration();
+        seek(position);
+      }));
+      a.addEventListener("durationchange", mine(() => {
+        if (!metadataLoaded) return;
+        syncDuration();
+        position = Math.min(a.currentTime * 1000, durationMs);
+        render();
+      }));
       a.addEventListener("play", mine(() => { if (!playing) start(); }));
       a.addEventListener("pause", mine(() => { if (playing) stop(); }));
       a.addEventListener("ended", mine(() => {

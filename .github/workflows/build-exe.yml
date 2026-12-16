@@ -1,20 +1,19 @@
-# Собирает установщик при каждой отправке в main и выкладывает его в выпуск `build`.
-# Выпуск один и заменяется каждой новой сборкой, версия из файла VERSION не меняется.
-# Постоянная ссылка: https://github.com/jettzy/moji/releases/latest/download/moji-setup.exe
+# Собирает установщик для main и тегов версий. Только тег готовит черновик релиза.
 name: Сборка .exe
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
     # Текст и скриншоты на программу не влияют, сборка бы только потратила минуты.
     paths-ignore:
       - "**.md"
       - "docs/**"
   workflow_dispatch:
 
-# Новая отправка отменяет сборку, которая ещё идёт: выложена будет только последняя.
+# Обновление main не отменяет сборку отдельного тега.
 concurrency:
-  group: build-exe
+  group: build-exe-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -32,6 +31,16 @@ jobs:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
       - uses: actions/checkout@v4
+
+      - name: Проверка тега релиза
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'В VERSION ожидается MAJOR.MINOR.PATCH.'
+          }
+          $tag = "v$version"
+          if ($env:GITHUB_REF -cne "refs/tags/$tag") { throw "Тег релиза должен быть $tag." }
 
       - uses: actions/setup-node@v4
         with:
@@ -76,7 +85,8 @@ jobs:
           CUDA_PATH: ${{ steps.cuda.outputs.CUDA_PATH }}
         run: ./scripts/build-installer.ps1
 
-      - name: Выпуск
+      - name: Черновик релиза Windows
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -85,6 +95,6 @@ jobs:
           $version = (Get-Content VERSION -Raw).Trim()
           $notes = "Сборка из коммита $env:GITHUB_SHA, версия $version."
           $notes += "`n`nFFmpeg (LGPL-3.0-or-later): исходники https://github.com/FFmpeg/FFmpeg/commit/22b33bc19642b4bb46470fb06dd78706c07d8eb9, скрипты сборки https://github.com/FFmpeg-Builds/FFmpeg-Builds. FFmpeg поставляется отдельным файлом и может быть заменён пользователем."
-          gh release view build *> $null
-          if ($LASTEXITCODE -eq 0) { gh release delete build --cleanup-tag --yes }
-          gh release create build moji-setup.exe --title "moji, последняя сборка" --notes $notes --target $env:GITHUB_SHA --latest
+          $tag = "v$version"
+          gh release create $tag moji-setup.exe --title "Moji $version" --notes $notes --verify-tag --draft
+          if ($LASTEXITCODE -ne 0) { throw "Не удалось создать черновик $tag." }

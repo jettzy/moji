@@ -14,6 +14,7 @@ on:
       - 'THIRD-PARTY-NOTICES.md'
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - 'rust-app/**'
       - 'primitives/**'
@@ -94,8 +95,43 @@ jobs:
         run: node --test scripts/macos.test.mjs scripts/macos-link-runtime.test.mjs scripts/workflows.test.mjs rust-app/src-tauri/src/llm/platform.test.mjs
       - name: Регрессии упаковки dylib
         run: python3 -m unittest discover -s scripts -p 'test_*macos*.py' -v
+      - name: Отпечатки SDK и Rust
+        id: native-cache
+        shell: bash
+        run: |
+          sdk="$( { xcodebuild -version; xcrun clang --version; xcrun --show-sdk-build-version; } | shasum -a 256 | cut -d ' ' -f 1)"
+          rust="$(rustc -Vv | shasum -a 256 | cut -d ' ' -f 1)"
+          printf 'sdk=%s\nrust=%s\n' "$sdk" "$rust" >> "$GITHUB_OUTPUT"
+      - name: Кэш FFmpeg и материалов лицензии
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          key: macos-ffmpeg-v1-${{ matrix.target }}-${{ steps.native-cache.outputs.sdk }}-${{ hashFiles('scripts/build-ffmpeg-macos.sh') }}
+          path: |
+            .macos-build/ffmpeg/bin/ffmpeg
+            .macos-build/ffmpeg/*.txt
+            artifacts/macos/ffmpeg-source.tar.gz
+            artifacts/macos/lame-source.tar.gz
+            artifacts/macos/lame-build.txt
+            artifacts/macos/lame-config.log
+            artifacts/macos/config.log
+            artifacts/macos/config.h
+      - name: Кэш зависимостей Rust
+        uses: actions/cache@v4
+        with:
+          key: macos-cargo-v1-${{ matrix.target }}-${{ steps.native-cache.outputs.sdk }}-${{ steps.native-cache.outputs.rust }}-${{ hashFiles('rust-app/src-tauri/Cargo.lock', 'rust-app/src-tauri/Cargo.toml', 'scripts/build-macos.sh', 'scripts/build-onnx-macos.sh', 'scripts/onnx_static_closure.py') }}
+          path: |
+            ~/.cargo/registry
+            .macos-build/target/release/.fingerprint
+            .macos-build/target/release/build
+            .macos-build/target/release/deps
+            .macos-build/target/${{ matrix.target }}/release/.fingerprint
+            .macos-build/target/${{ matrix.target }}/release/build
+            .macos-build/target/${{ matrix.target }}/release/deps
       - name: Сборка и проверка подключённого DMG
         shell: bash
+        env:
+          MOJI_FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
         run: bash scripts/build-macos.sh
       - name: DMG, исходники FFmpeg и результаты проверки
         uses: actions/upload-artifact@v4

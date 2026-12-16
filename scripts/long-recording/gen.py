@@ -12,8 +12,8 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(r"E:\Загрузки\transcribe-app\transcribe-app")
-SOURCES = ["PLAN.md", "CHANGELOG.md", "README.md", "VERSIONING.md", "CLAUDE.md", "THIRD-PARTY-NOTICES.md"]
+ROOT = Path(__file__).resolve().parents[2]
+SOURCES = ["README.md", "VERSIONING.md", "THIRD-PARTY-NOTICES.md"]
 
 NEEDLES = [
     # (доля записи, текст реплики)

@@ -8,10 +8,9 @@ optimized for working with agents.
 - colors
 - typography and fonts
 - spacing and radii
-- icons
+- shared icon styles (`icons.css`)
 
 ## Documentation
 
 - [Colors](colors.md)
 - [Typography](TYPOGRAPHY.md)
-- [Icons](ICONS.md)

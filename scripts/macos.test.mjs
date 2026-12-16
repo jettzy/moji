@@ -77,3 +77,18 @@ test('ресурсы Windows отделены от macOS без изменени
   assert.deepEqual(mac.bundle.resources, { 'runtime-macos/': './' });
   assert.equal(mac.bundle.macOS.signingIdentity, '-');
 });
+test('macOS повторно использует нативные зависимости, но заново проверяет установщик', () => {
+  const workflow = read('.github/workflows/build-macos.yml');
+  const build = read('scripts/build-macos.sh');
+  const caches = workflow.slice(workflow.indexOf('- name: Кэш FFmpeg'), workflow.indexOf('- name: Сборка и проверка подключённого DMG'));
+  assert.match(caches, /macos-ffmpeg-v1-\$\{\{ matrix\.target \}\}-\$\{\{ steps\.native-cache\.outputs\.sdk \}\}-\$\{\{ hashFiles\('scripts\/build-ffmpeg-macos\.sh'\) \}\}/);
+  assert.match(caches, /artifacts\/macos\/ffmpeg-source\.tar\.gz/);
+  assert.match(caches, /artifacts\/macos\/lame-source\.tar\.gz/);
+  assert.match(caches, /macos-cargo-v1-\$\{\{ matrix\.target \}\}-\$\{\{ steps\.native-cache\.outputs\.sdk \}\}-\$\{\{ steps\.native-cache\.outputs\.rust \}\}/);
+  assert.match(caches, /\.macos-build\/target\/\$\{\{ matrix\.target \}\}\/release\/\.fingerprint/);
+  assert.doesNotMatch(caches, /release\/bundle|\.dmg/);
+  assert.match(build, /if ! ffmpeg_cache_ready; then\s+bash scripts\/build-ffmpeg-macos\.sh/);
+  assert.match(build, /cargo test --locked --lib --release/);
+  assert.match(build, /hdiutil verify "\$image"/);
+  assert.match(build, /python3 scripts\/smoke-macos\.py/);
+});

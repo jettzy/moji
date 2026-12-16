@@ -43,11 +43,7 @@
       "icons/icon.ico"
     ],
     "shortDescription": "Расшифровка записей и вопросы по ним",
-    "resources": {
-      "runtime/*.exe": "./",
-      "runtime/*.dll": "./",
-      "runtime/*.txt": "./"
-    },
+    "resources": {},
     "windows": {
       "nsis": {
         "installMode": "currentUser",

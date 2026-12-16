@@ -1,6 +1,7 @@
 // Иконки Lucide (https://lucide.dev, лицензия ISC и MIT, см. lucide/LICENSE), подключаются как текст SVG и красятся через currentColor.
 import arrowUp from "./lucide/arrow-up.svg?raw";
 import arrowRotate from "./lucide/rotate-cw.svg?raw";
+import rotateCcw from "./lucide/rotate-ccw.svg?raw";
 import bin from "./lucide/trash-2.svg?raw";
 import check from "./lucide/check.svg?raw";
 import checkCircle from "./lucide/circle-check.svg?raw";
@@ -31,6 +32,7 @@ import x from "./lucide/x.svg?raw";
 const ICONS = {
   "arrow-up": arrowUp,
   "arrow-rotate": arrowRotate,
+  "rotate-ccw": rotateCcw,
   bin,
   check,
   "check-circle": checkCircle,

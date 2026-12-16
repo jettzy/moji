@@ -7,7 +7,7 @@ import { createTextSearch } from "./textsearch.js";
 import { createSelectionAsk } from "./selection-ask.js";
 import { icon } from "../icons.js";
 import { get, subscribe } from "../state.js";
-import { audioUrl } from "../api.js";
+import { audioUrl, inTauri } from "../api.js";
 import { actions, notify } from "../actions.js";
 import { createPlayer } from "./player.js";
 import { groupSentences } from "../sentences.js";
@@ -622,7 +622,7 @@ export function mountRecord(root) {
     () => [icon("person", 18), T.record.detectSpeakers],
   );
 
-  const player = createPlayer({ durationMs, onTime: (ms) => highlight(ms, true), onError: notify });
+  const player = createPlayer({ durationMs, waitForSource: inTauri, onTime: (ms) => highlight(ms, true), onError: notify });
 
   /**
    * Слежение за звучащей фразой (O1.5). Пользователь сам прокрутил текст — слежение выключается

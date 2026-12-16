@@ -156,6 +156,91 @@ test("запись: имя говорящего меняется на месте
   check((await text(page, ".player__time")) === before, "плеер сбросился при переименовании");
 });
 
+test("перемотка: 15 секунд вперёд и 10 назад, кнопки недоступны на границах", async (page) => {
+  await page.setViewport({ width: 900, height: 600 });
+  await openHome(page);
+  await openRecord(page, "Совещание");
+  const back = ".player__back";
+  const forward = ".player__forward";
+  check(await count(page, back) === 1 && await count(page, forward) === 1, "нет кнопок перемотки");
+  check(await page.$$eval(`${back}, ${forward}`, (buttons) => buttons.every((b) => b.querySelector("svg") && !b.innerText.trim() && b.getAttribute("aria-label"))), "на кнопках перемотки должны быть только иконки с доступными названиями");
+  const disabled = (sel) => page.$eval(sel, (b) => b.disabled);
+  const slider = ".player .range";
+  const time = () => page.$eval(slider, (el) => Number(el.getAttribute("aria-valuenow")));
+  check(await disabled(back) && !(await disabled(forward)), "в начале можно перемотать только вперёд");
+  await page.click(forward);
+  check(await time() === 15 && await text(page, ".player__time") === "0:15", "перемотка вперёд не обновила позицию на 15 секунд");
+  await page.focus(back);
+  await page.keyboard.press("Enter");
+  check(await time() === 5, "перемотка назад с клавиатуры не сдвинула позицию на 10 секунд");
+  await page.click(back);
+  check(await time() === 0 && await disabled(back), "перемотка назад не остановилась в начале");
+
+  const end = await page.$eval(slider, (el) => Number(el.getAttribute("aria-valuemax")));
+  const box = await (await page.$(slider)).boundingBox();
+  await page.mouse.click(box.x + box.width * (1 - 5 / end), box.y + box.height / 2);
+  await page.click(forward);
+  check(await time() === end && await disabled(forward) && !(await disabled(back)), "перемотка вперёд не остановилась в конце");
+  check(await page.$eval(".player__play", (b) => b.getAttribute("aria-label") === "Воспроизвести"), "перемотка сняла паузу");
+});
+
+test("перемотка: учитывает длительность аудиофайла и недоступна без звука", async (page) => {
+  await page.goto(base);
+  const result = await page.evaluate(async () => {
+    const { createPlayer } = await import("/views/player.js");
+    const player = createPlayer({ durationMs: 60000, waitForSource: true });
+    const back = player.el.querySelector(".player__back");
+    const forward = player.el.querySelector(".player__forward");
+    const locating = back.disabled && forward.disabled;
+    // WAV с 20 секундами тишины вместо файла пользователя.
+    const wave = new Uint8Array(44 + 20 * 8000).fill(128, 44);
+    const header = new DataView(wave.buffer);
+    for (const [offset, tag] of [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]) {
+      wave.set(new TextEncoder().encode(tag), offset);
+    }
+    for (const [offset, value] of [[4, wave.length - 8], [16, 16], [24, 8000], [28, 8000], [40, wave.length - 44]]) {
+      header.setUint32(offset, value, true);
+    }
+    for (const [offset, value] of [[20, 1], [22, 1], [32, 1], [34, 8]]) header.setUint16(offset, value, true);
+    const url = URL.createObjectURL(new Blob([wave], { type: "audio/wav" }));
+    const Audio = window.Audio;
+    let audio;
+    window.Audio = function (src) { return (audio = new Audio(src)); };
+    try {
+      player.setSource(url);
+      const loading = back.disabled && forward.disabled;
+      await new Promise((resolve, reject) => {
+        audio.addEventListener("loadedmetadata", resolve, { once: true });
+        audio.addEventListener("error", reject, { once: true });
+      });
+      forward.click();
+      const first = audio.currentTime;
+      forward.click();
+      const end = audio.currentTime;
+      const atEnd = forward.disabled && !back.disabled;
+      back.click();
+      const afterBack = audio.currentTime;
+      const paused = audio.paused;
+      // Браузер может уточнить длительность уже после загрузки метаданных.
+      Object.defineProperty(audio, "duration", { value: 18 });
+      audio.dispatchEvent(new Event("durationchange"));
+      forward.click();
+      const revisedEnd = audio.currentTime;
+      const atRevisedEnd = forward.disabled && !back.disabled;
+      player.fail();
+      return { locating, loading, first, end, atEnd, afterBack, paused, revisedEnd, atRevisedEnd, failed: back.disabled && forward.disabled };
+    } finally {
+      player.destroy();
+      URL.revokeObjectURL(url);
+      window.Audio = Audio;
+    }
+  });
+  check(result.locating && result.loading, "кнопки доступны до загрузки звука");
+  check(result.first === 15 && result.end === 20 && result.atEnd && result.afterBack === 10, `неверная позиция аудио: ${JSON.stringify(result)}`);
+  check(result.revisedEnd === 18 && result.atRevisedEnd, "перемотка не учла уточнённую длительность");
+  check(result.paused && result.failed, "не сохранилась пауза или кнопки доступны при ошибке звука");
+});
+
 test("запись: в узком окне плеер остаётся на виду при прокрутке, пауза доступна", async (page) => {
   await page.setViewport({ width: 900, height: 420 });
   await openHome(page);

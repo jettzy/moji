@@ -1,0 +1,127 @@
+name: Сборка macOS DMG
+
+on:
+  pull_request:
+    paths:
+      - 'rust-app/**'
+      - 'primitives/**'
+      - 'serega/**'
+      - 'scripts/*macos*'
+      - 'scripts/onnx_static_closure.py'
+      - 'scripts/fixtures/**'
+      - '.github/workflows/build-macos.yml'
+      - 'VERSION'
+      - 'THIRD-PARTY-NOTICES.md'
+  push:
+    branches: [main]
+    paths:
+      - 'rust-app/**'
+      - 'primitives/**'
+      - 'serega/**'
+      - 'scripts/*macos*'
+      - 'scripts/onnx_static_closure.py'
+      - 'scripts/fixtures/**'
+      - '.github/workflows/build-macos.yml'
+      - 'VERSION'
+      - 'THIRD-PARTY-NOTICES.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: DMG ${{ matrix.arch }} (ad hoc, без нотариализации)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Проверено по actions/runner-images: macos-15 = arm64, -intel = x64.
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.macos-build/target
+      GGML_METAL_EMBED_LIBRARY: 'ON'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: rust-app/package-lock.json
+      - name: Нативная архитектура и Rust
+        shell: bash
+        run: |
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add '${{ matrix.target }}'
+          # FFmpeg собирается из исходников без Homebrew ffmpeg (GPL).
+          # На Intel Homebrew больше не выпускает bottles: не пересобираем
+          # уже установленные инструменты ради обновления (первый CI потратил >20 минут).
+          for tool in cmake ninja pkg-config; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "$tool"
+            fi
+            "$tool" --version
+          done
+      - name: Отпечаток инструментов Intel
+        if: matrix.arch == 'x86_64'
+        id: onnx-cache
+        shell: bash
+        run: |
+          fingerprint="$({ xcrun clang --version; cmake --version; python3 --version; rustc -Vv; } | shasum -a 256 | cut -d ' ' -f 1)"
+          echo "prefix=onnx-source-v1-${{ matrix.target }}-${fingerprint}-${{ hashFiles('rust-app/src-tauri/Cargo.lock') }}-" >> "$GITHUB_OUTPUT"
+      - name: Восстановление исходной сборки ONNX
+        if: matrix.arch == 'x86_64'
+        uses: actions/cache/restore@v4
+        with:
+          path: .macos-build/onnxruntime
+          key: ${{ steps.onnx-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.onnx-cache.outputs.prefix }}
+      - name: Контракт упаковки
+        run: node --test scripts/macos.test.mjs scripts/macos-link-runtime.test.mjs scripts/workflows.test.mjs rust-app/src-tauri/src/llm/platform.test.mjs
+      - name: Регрессии упаковки dylib
+        run: python3 -m unittest discover -s scripts -p 'test_*macos*.py' -v
+      - name: Сборка и проверка подключённого DMG
+        shell: bash
+        run: bash scripts/build-macos.sh
+      - name: DMG, исходники FFmpeg и результаты проверки
+        uses: actions/upload-artifact@v4
+        with:
+          name: moji-macos-${{ matrix.arch }}-unsigned-${{ github.sha }}
+          path: artifacts/macos/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Диагностика неудачной сборки
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-failure-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            artifacts/macos/
+            .macos-build/ffmpeg-build/ffbuild/config.log
+            .macos-build/onnxruntime/build/Release/CMakeCache.txt
+            .macos-build/onnxruntime/build.log
+            .macos-build/onnxruntime/probe.log
+          if-no-files-found: warn
+          retention-days: 7
+      # Даже неуспешный probe не должен заставлять заново компилировать ORT.
+      # Это кэш промежуточных файлов, не свидетельство успешной сборки.
+      - name: Сохранение исходной сборки ONNX
+        if: always() && matrix.arch == 'x86_64' && steps.onnx-cache.outputs.prefix != '' && hashFiles('.macos-build/onnxruntime/config.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .macos-build/onnxruntime
+          key: ${{ steps.onnx-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}

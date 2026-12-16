@@ -21,6 +21,10 @@
 ffmpeg лежит отдельным файлом `ffmpeg.exe` рядом с программой, и вы можете заменить его своей
 сборкой того же назначения. Текст лицензии: `ffmpeg-LICENSE.txt` в папке установки.
 
+### Отличия macOS
+
+На macOS FFmpeg собирается из того же коммита `22b33bc19642b4bb46470fb06dd78706c07d8eb9`, без GPL и nonfree, и лежит отдельным заменяемым файлом `moji.app/Contents/Resources/ffmpeg`. В него статически включён MP3-кодер LAME 3.100 (LGPL-2.0-or-later), без GPL-декодера mpglib. Исходники LAME: https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz, SHA-256 `ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e`. Исходные архивы FFmpeg и LAME, настройки и скрипт пересборки входят в артефакты сборки; тексты лицензий поставляются в Resources. Системные Apple WebKit и Metal используются вместо WebView2 и CUDA; Microsoft Runtime в macOS-поставку не входит.
+
 ## Скачивается при первом запуске
 
 | Компонент | Лицензия | Источник |

@@ -22,3 +22,9 @@ scripts/long-recording/t*.txt
 scripts/long-recording/t*.json
 scripts/long-recording/proxy.log
 scripts/long-recording/proxy.out
+
+# Генерируемые macOS-сборки
+.macos-build/
+artifacts/
+rust-app/src-tauri/runtime-macos/
+**/__pycache__/

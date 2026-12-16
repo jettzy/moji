@@ -139,6 +139,8 @@ export const T = deep({
     audioFailed: "Не удалось открыть звук записи. Текст доступен, а прослушать запись не получится.",
     play: "Воспроизвести",
     pause: "Пауза",
+    skipBack: (seconds) => `Назад на ${seconds} с`,
+    skipForward: (seconds) => `Вперёд на ${seconds} с`,
     copied: "Текст скопирован.",
     savedTo: (path) => `Сохранено: ${path}`,
     clipSaved: (path) => `Отрезок сохранён: ${path}`,

@@ -2,8 +2,31 @@
 data/
 models/
 
+# Локальные инструкции и настройки Claude Code
+/.claude/
+/CLAUDE.md
+/CLAUDE.local.md
+/sasha/
+
+# Из Serega в приложении используются только JS и CSS анимации заголовков
+/serega/**
+!/serega/serega-gentle/
+!/serega/serega-gentle/assets/
+!/serega/serega-gentle/assets/waapi/
+!/serega/serega-gentle/assets/waapi/serega-gentle.js
+!/serega/serega-gentle/assets/waapi/serega-gentle.css
+
 # Шрифты SB Sans: лицензия не подтверждена, в репозиторий не добавлять
 primitives/fonts/
+
+# Неиспользуемый набор SVG и его React-обвязка; общий icons.css нужен Moji
+/primitives/icons/
+/primitives/ICONS.md
+/primitives/icons-data.js
+/primitives/icons-react.*
+/primitives/icons-runtime.js
+/primitives/material-symbols*
+/primitives/scripts/generate-react-icons.mjs
 
 # Редакторы и ОС
 .vscode/

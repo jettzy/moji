@@ -39,7 +39,7 @@ if ($ui) {
 }
 
 if ($rust) {
-    # Окружение для сборки (CLAUDE.md): короткий каталог сборки, CUDA, clang, cmake.
+    # Окружение для сборки: короткий каталог сборки, CUDA, clang, cmake.
     if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = "C:\wt" }
     $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"
     $cuda = if (Test-Path $cudaRoot) { Get-ChildItem $cudaRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1 } else { $null }

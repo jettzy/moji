@@ -2,6 +2,10 @@
 data/
 models/
 
+# Локальный план и журнал изменений
+/PLAN.md
+/CHANGELOG.md
+
 # Локальные инструкции и настройки Claude Code
 /.claude/
 /CLAUDE.md

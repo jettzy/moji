@@ -630,7 +630,7 @@ export function mountRecord(root) {
    * в ответе, а также само, когда звучащая фраза снова на виду.
    */
   let following = true;
-  const toCurrent = h("button.btn.btn--small.to-current", { type: "button", hidden: true, onclick: () => follow() }, icon("musical-note", 16), T.record.toCurrent);
+  const toCurrent = h("button.btn.btn--primary.btn--small.to-current", { type: "button", hidden: true, onclick: () => follow() }, icon("musical-note", 16), T.record.toCurrent);
   const syncToCurrent = () => {
     toCurrent.hidden = following || activeIndex < 0;
   };

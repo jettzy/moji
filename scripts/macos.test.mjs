@@ -84,8 +84,10 @@ test('macOS повторно использует нативные зависи�
   assert.match(caches, /macos-ffmpeg-v1-\$\{\{ matrix\.target \}\}-\$\{\{ steps\.native-cache\.outputs\.sdk \}\}-\$\{\{ hashFiles\('scripts\/build-ffmpeg-macos\.sh'\) \}\}/);
   assert.match(caches, /artifacts\/macos\/ffmpeg-source\.tar\.gz/);
   assert.match(caches, /artifacts\/macos\/lame-source\.tar\.gz/);
-  assert.match(caches, /macos-cargo-v1-\$\{\{ matrix\.target \}\}-\$\{\{ steps\.native-cache\.outputs\.sdk \}\}-\$\{\{ steps\.native-cache\.outputs\.rust \}\}/);
+  assert.match(caches, /macos-cargo-v2-\$\{\{ matrix\.target \}\}-\$\{\{ steps\.native-cache\.outputs\.sdk \}\}-\$\{\{ steps\.native-cache\.outputs\.rust \}\}/);
   assert.match(caches, /\.macos-build\/target\/\$\{\{ matrix\.target \}\}\/release\/\.fingerprint/);
+  assert.match(caches, /\.macos-build\/target\/sherpa-onnx-prebuilt/);
+  assert.match(caches, /~\/Library\/Caches\/ort\.pyke\.io\/dfbin\/\$\{\{ matrix\.target \}\}/);
   assert.doesNotMatch(caches, /release\/bundle|\.dmg/);
   assert.match(build, /if ! ffmpeg_cache_ready; then\s+bash scripts\/build-ffmpeg-macos\.sh/);
   assert.match(build, /cargo test --locked --lib --release/);

@@ -119,9 +119,12 @@ jobs:
       - name: Кэш зависимостей Rust
         uses: actions/cache@v4
         with:
-          key: macos-cargo-v1-${{ matrix.target }}-${{ steps.native-cache.outputs.sdk }}-${{ steps.native-cache.outputs.rust }}-${{ hashFiles('rust-app/src-tauri/Cargo.lock', 'rust-app/src-tauri/Cargo.toml', 'scripts/build-macos.sh', 'scripts/build-onnx-macos.sh', 'scripts/onnx_static_closure.py') }}
+          key: macos-cargo-v2-${{ matrix.target }}-${{ steps.native-cache.outputs.sdk }}-${{ steps.native-cache.outputs.rust }}-${{ hashFiles('rust-app/src-tauri/Cargo.lock', 'rust-app/src-tauri/Cargo.toml', 'scripts/build-macos.sh', 'scripts/build-onnx-macos.sh', 'scripts/onnx_static_closure.py') }}
+          # Сохранённые результаты build.rs ссылаются на эти нативные библиотеки вне release/.
           path: |
             ~/.cargo/registry
+            ~/Library/Caches/ort.pyke.io/dfbin/${{ matrix.target }}
+            .macos-build/target/sherpa-onnx-prebuilt
             .macos-build/target/release/.fingerprint
             .macos-build/target/release/build
             .macos-build/target/release/deps

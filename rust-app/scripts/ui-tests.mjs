@@ -636,8 +636,23 @@ test("запись: своя прокрутка выключает слежен�
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel({ deltaY: 2000 });
   await until(page, () => !document.querySelector(".to-current").hidden, "кнопка «К текущему месту»");
+  await until(page, () => document.querySelector(".transcript").scrollTop > 200, "текст прокрутился");
+  const hasSolidAccent = await page.$eval(".to-current", (button) => {
+    const style = getComputedStyle(button);
+    const ctx = document.createElement("canvas").getContext("2d");
+    const rgba = (fill) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, 1, 1);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    };
+    const actual = rgba(style.backgroundColor);
+    const accent = rgba(style.getPropertyValue("--accent-fill").trim());
+    return style.opacity === "1" && actual[3] === 255 && actual.every((value, i) => value === accent[i]);
+  });
+  check(hasSolidAccent, "фон кнопки должен быть непрозрачным и фирменного цвета");
   const scrolled = await page.$eval(".transcript", (t) => t.scrollTop);
-  check(scrolled > 200, `текст не прокрутился: ${scrolled}`);
+
   // Фразы сменяются, но текст остаётся там, куда его прокрутили.
   await sleep(3000);
   check((await page.$eval(".transcript", (t) => t.scrollTop)) >= scrolled - 2, "слежение вернуло текст к звучащей фразе");

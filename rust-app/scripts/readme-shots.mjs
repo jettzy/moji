@@ -60,6 +60,18 @@ async function main() {
     await ask(light, "Что решили по бюджету?");
     await shot(light, "record");
 
+    await light.click(".seg");
+    await light.waitForSelector(".seg--active");
+    const transcript = await light.$(".transcript");
+    const box = await transcript.boundingBox();
+    if (!box) throw new Error("На экране нет области расшифровки");
+    await light.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await light.mouse.wheel({ deltaY: 620 });
+    await light.waitForFunction(() => document.querySelector(".transcript").scrollTop > 200 &&
+      !document.querySelector(".to-current").hidden);
+    await light.mouse.move(0, 0);
+    await shot(light, "record-current");
+
     await light.click(".sidebar__head .btn--icon");
     await light.waitForSelector(".settings");
     await shot(light, "settings");

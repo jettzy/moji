@@ -159,8 +159,7 @@ h1, h2, h3, p { margin: 0; }
 .to-top:hover { background: var(--popover); filter: brightness(.96); }
 .to-top[hidden] { display: none; }
 /* «К текущему месту»: по центру под текстом, пока пользователь читает другое место. */
-.to-current { position: absolute; left: 0; right: 0; bottom: var(--ui-space-16); width: max-content; margin-inline: auto; border-radius: var(--r-pill); background: var(--popover); color: var(--primary); box-shadow: var(--shadow-pop); z-index: 6; }
-.to-current:hover { background: var(--popover); filter: brightness(.96); }
+.to-current { position: absolute; left: 0; right: 0; bottom: var(--ui-space-16); width: max-content; margin-inline: auto; box-shadow: var(--shadow-pop); z-index: 6; }
 .to-current[hidden] { display: none; }
 .ask-selection { position: fixed; z-index: 45; box-shadow: var(--shadow-pop); }
 .ask-selection[hidden] { display: none; }
@@ -193,6 +192,7 @@ h1, h2, h3, p { margin: 0; }
 .btn--danger:hover { background: var(--accent-red-background); filter: brightness(.97); }
 .btn--block { width: 100%; }
 .btn--small { height: var(--h-md); padding: 0 var(--ui-space-12); }
+.btn.to-current { border-radius: var(--r-pill); }
 .btn--icon { width: var(--h-md); height: var(--h-md); padding: 0; background: transparent; color: var(--primary-70); }
 .btn--icon:hover { background: var(--btn); }
 .btn--primary[disabled]:hover { background: var(--accent-fill); }
